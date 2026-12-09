@@ -512,3 +512,13 @@ table.rep .n{text-align:right;font-family:var(--mono);white-space:nowrap}
 .kpi-dos{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px} .kpi-dos .ajuste{margin-bottom:0}
 .kpi-top{margin:0;padding-left:20px;font-size:14px} .kpi-top li{display:flex;justify-content:space-between;gap:10px;padding:3px 0} .kpi-top span{color:var(--tinta2);font-family:var(--mono);font-size:12.5px;white-space:nowrap}
 #listaKpi table.rep{width:100%} #listaKpi tr.tot td{border-top:2px solid var(--linea)}
+
+/* 3.7: "sirven para…" en Piezas (crece hacia abajo, nunca se encima) y fichas plegables */
+.fila .ultimo .sirve{display:block;white-space:normal;overflow:visible;text-overflow:clip;font-size:11.5px;line-height:1.35;color:var(--tinta3);margin-top:3px}
+#listaPieza .fila{align-items:start}
+.plegable{border:1px solid var(--linea);border-radius:var(--r);padding:8px 12px;margin:0 0 10px;background:var(--hoja)}
+.plegable summary{cursor:pointer;font-weight:600;font-size:14px;list-style:none;display:flex;align-items:center;gap:8px}
+.plegable summary::-webkit-details-marker{display:none}
+.plegable summary::before{content:"▸";color:var(--tinta3);font-size:12px} .plegable[open] summary::before{content:"▾"}
+.plegable summary .n{margin-left:auto;font:600 12px var(--mono);background:var(--vino-tinte);color:var(--vino);border-radius:999px;padding:2px 8px}
+.plegable .cats{margin:8px 0}

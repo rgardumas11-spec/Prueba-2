@@ -50,6 +50,7 @@ window.Almacen = (() => {
   function avisar(t){ (oyentes[t] || []).forEach(f => { try { f(lista(t)); } catch(e){ console.error(e); } }); }
   function avisarEstado(){ estadoCb.forEach(f => { try { f(); } catch(e){} }); }
   const ahora = () => new Date().toISOString();
+  const diaLocal = x => { const d = new Date(x); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
   const enLinea = () => navigator.onLine !== false;
   const idDe = (t, f) => t === "persona" ? f.nombre : f.id;
   const slug = s => String(s == null ? "" : s).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -312,6 +313,7 @@ window.Almacen = (() => {
      día + qué + modelo + color; `cantidad` se suma con increment. Deshacer resta. ── */
   function queKpi(mov){
     if (!mov || mov.deshecho || mov.producto_id) return null;
+    if (mov.tipo === "traslado" && mov.etapa_de && mov.etapa_de === mov.etapa_a) return null;   // cambio de color: no es producción
     if (mov.tipo === "alta" && (mov.etapa_a === "maquilado" || mov.etapa_a === "mdf")) return "maquilado";
     if (mov.tipo === "traslado" && !mov.pieza_id && !mov.categoria){
       if (mov.etapa_a === "armado") return "armado";
@@ -331,7 +333,7 @@ window.Almacen = (() => {
   function cuentaKpi(mov, signo){
     const que = queKpi(mov); if (!que) return;
     const n = Math.abs(Number(mov.delta || 0)) * (signo || 1); if (!n) return;
-    const dia = String(mov.creado || ahora()).slice(0, 10);
+    const dia = diaLocal(mov.creado || ahora());   // día de CALENDARIO local, no UTC (después de las 6 p.m. cambia)
     const base = { dia, que, modelo_id: mov.modelo_id || "", modelo: mov.nombre || "", color: mov.color || "" };
     base.id = ["k", dia, que, base.modelo_id, slug(base.color)].join("~");
     const doc = incrementaLocal("kpi", base, n);
@@ -496,6 +498,34 @@ window.Almacen = (() => {
   }
 
 
+  /* ── CAMBIO DE COLOR: todo el renglón (pieza o lote) pasa al mismo lugar con otro color.
+     Queda en bitácora como traslado con la misma etapa/sección (así Deshacer lo regresa) y el KPI
+     no lo cuenta. ── */
+  async function cambiaColor(t, id, colorNuevo, persona, motivo, origen){
+    const o = (memoria[t] || {})[id]; if (!o) throw new Error("Ese renglón ya no está");
+    colorNuevo = colorNuevo || "";
+    if ((o.color || "") === colorNuevo) return null;
+    const n = Number(o.cantidad || 0); if (n <= 0) throw new Error("No hay nada que cambiar de color");
+    const escrituras = []; let mov;
+    if (t === "pieza"){
+      const ob = basePieza(o); ob.minimo = Number(o.minimo || 0);
+      const destino = basePieza({ modelo_id: o.modelo_id, modelo: o.modelo, color: colorNuevo, categoria: o.categoria });
+      const exd = (memoria.pieza || {})[destino.id]; if (exd) destino.minimo = Number(exd.minimo || 0);
+      escrituras.push(["pieza", o.id, incrementaLocal("pieza", ob, -n)], ["pieza", destino.id, incrementaLocal("pieza", destino, n)]);
+      mov = { id: uuid(), tipo: "traslado", pieza_id: destino.id, pieza_de: o.id, modelo_id: o.modelo_id, nombre: o.modelo, color: colorNuevo, color_de: o.color || "",
+        categoria: o.categoria, etapa_de: o.categoria, etapa_a: o.categoria, delta: n, resultado: memoria.pieza[destino.id].cantidad, persona, origen: origen || "", motivo: "cambio de color: " + (o.color || "sin color") + " → " + (colorNuevo || "sin color") + (motivo ? " · " + motivo : ""), creado: ahora() };
+    } else {
+      const ob = baseLote(o);
+      const destino = baseLote(o); destino.color = colorNuevo; delete destino.id; destino.id = claveLote(destino);
+      escrituras.push(["lote", o.id, incrementaLocal("lote", ob, -n)], ["lote", destino.id, incrementaLocal("lote", destino, n)]);
+      mov = { id: uuid(), tipo: "traslado", lote_a: destino.id, modelo_id: o.modelo_id, nombre: o.modelo, color: colorNuevo, color_de: o.color || "", etapa_de: o.etapa, etapa_a: o.etapa, delta: n,
+        resultado: memoria.lote[destino.id].cantidad, desglose: [{ de: origenDe(o), lote_id: o.id, cantidad: n, base: ob }], hecho_por: "", persona, origen: origen || "", motivo: "cambio de color: " + (o.color || "sin color") + " → " + (colorNuevo || "sin color") + (motivo ? " · " + motivo : ""), creado: ahora() };
+    }
+    guardarLocal(t); avisar(t); movLocal(mov);
+    await manda(escrituras, [mov]);
+    return mov;
+  }
+
   /* ── PREPARAR: mueble pintado + puertas, cajones y parches pintados → Mueble preparado.
      Un solo batch. Si no alcanza algo, no se toca nada y se dice qué falta. ── */
   const PARTE_DE_CAT = { puertas_pintadas: "puertas", cajones_pintados: "cajones", parches_pintados: "parches" };
@@ -506,6 +536,9 @@ window.Almacen = (() => {
     // hacen el modelo. Con opc.color fijo solo se toman las de ese color.
     opc = opc || {}; const Rg = window.Reglas;
     const ids = [modelo_id]; if (opc.guacal && opc.guacal !== modelo_id && (Rg.PIEZAS[categoria] || {}).unidad !== "puertas") ids.push(opc.guacal);
+    // Modelos que comparten esta parte (ficha: "sus cajones/puertas también sirven para…"), después de los propios
+    const parte = Rg.parteDeCategoria(categoria); const mm = (memoria.modelo || {})[modelo_id];
+    if (mm && (parte === "cajones" || parte === "puertas")) Rg.compatibles(mm, parte, lista("modelo")).forEach(id => { if (!ids.includes(id)) ids.push(id); });
     const peso = p => Rg.mismoColor(p.color, color) ? 0 : !p.color ? 1 : 2;
     return lista("pieza").filter(p => ids.includes(p.modelo_id) && p.categoria === categoria && Number(p.cantidad || 0) > 0 && (!opc.color || Rg.mismoColor(p.color, opc.color)))
       .sort((a, b) => peso(a) - peso(b) || ids.indexOf(a.modelo_id) - ids.indexOf(b.modelo_id) || Number(b.cantidad || 0) - Number(a.cantidad || 0));
@@ -1122,7 +1155,7 @@ window.Almacen = (() => {
     registra, traslada, ajustaLote, ajustaPieza, trasladaPieza, aCabina,
     cargaInicial, cargaMaterial, cargaPedidos, cargaHecha, preparaCarga, claveLote, clavePieza,
     prepara, revisaPreparar, piezasPara, deshaz, alPlan, planListo, planCambia, planQuita, fusionaModelo, arreglaPedidos, inicioSemana, limpiaSemana,
-    previaColores, simplificaColores, previaGuacales, aplicaGuacales, limpiaPreparados, esperaNube, kpiArranque, recuentaKpi, queKpi,
+    previaColores, simplificaColores, previaGuacales, aplicaGuacales, limpiaPreparados, esperaNube, kpiArranque, recuentaKpi, queKpi, cambiaColor, diaLocal,
     _olvida(t, id){ if (memoria[t]) delete memoria[t][id]; avisar(t); }   // solo para pruebas: simula que la nube ya no manda un renglón en cero
   };
 })();

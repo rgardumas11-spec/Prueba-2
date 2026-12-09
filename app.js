@@ -46,12 +46,12 @@ function avisaRepetido(q){
   const dest = (R.ETAPAS[q.destino] || R.PIEZAS[q.destino] || {}).nombre || q.destino;
   return confirm("OJO: esto ya se registró hoy a las " + reloj(igual.creado) + " por " + (igual.persona || "alguien") + ":\n" + q.cantidad + " " + (q.nombre || "") + (q.color ? " · " + q.color : "") + " → " + dest + (q.quien ? " (" + q.quien + ")" : "") + ".\n\n¿De todos modos agregarlo OTRA VEZ?");
 }
-const hoyIso = () => new Date().toISOString().slice(0,10);
+const hoyIso = () => Almacen.diaLocal(Date.now());
 function isoADma(iso){ if (!iso) return ""; const [a,m,d] = String(iso).slice(0,10).split("-"); return d + "/" + m + "/" + a; }
 function dmaAIso(s){ const m = String(s || "").trim().match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/); if (!m) return ""; let [,d,mo,a] = m; if (a.length === 2) a = "20" + a; const dt = new Date(+a, +mo-1, +d); if (isNaN(dt) || dt.getDate() !== +d) return ""; return a + "-" + String(mo).padStart(2,"0") + "-" + String(d).padStart(2,"0"); }
 function fechaLarga(iso){
-  const hoy = new Date().toISOString().slice(0,10);
-  const ayer = new Date(Date.now() - 86400000).toISOString().slice(0,10);
+  const hoy = Almacen.diaLocal(Date.now());
+  const ayer = Almacen.diaLocal(Date.now() - 86400000);
   if (iso === hoy) return "Hoy"; if (iso === ayer) return "Ayer";
   const [a,m,d] = iso.split("-").map(Number);
   return new Date(a, m-1, d).toLocaleDateString("es-MX", {weekday:"long", day:"numeric", month:"long"});
@@ -417,17 +417,21 @@ function hojaCorregirLote(g){
   if (!exigeYo()) return;
   abreHoja('<h3>Corregir cantidad</h3><p class="guia">' + esc(g.modelo) + ' · ' + esc(nombreColor(g.color)) + ' · ' + esc(R.ETAPAS[g.etapa].nombre) + '. Solo para arreglar un error o anotar una merma; los muebles que avanzan se pasan con «Pasar a…».</p>' +
     '<div class="lotes">' + g.lotes.map(l => '<div class="lote" data-lote="' + esc(l.id) + '"><div class="quien">' + esc(R.firmaDe(l)) + '<small>' + esc(R.origenDe(l)) + '</small><div class="disp">ahora ' + l.cantidad + '</div></div><div class="toma"><input type="number" inputmode="numeric" min="0" value="' + l.cantidad + '"></div></div>').join("") + '</div>' +
-    '<label class="campo"><span>Motivo (obligatorio)</span><input id="cMot" placeholder="se contó mal, se rompió uno…"></label>' +
+    campoColor(g.color, false, "cColor").replace("Color (si ya se sabe)", "Color (cámbialo si se capturó mal)") +
+    '<label class="campo"><span>Motivo (obligatorio)</span><input id="cMot" placeholder="se contó mal, se rompió uno, era negro…"></label>' +
     '<button class="btn vino grande" id="cOk">Guardar</button>',
     h => {
       h.querySelector("#cOk").onclick = async () => {
         const mot = h.querySelector("#cMot").value.trim(); if (!mot) return grita("Escribe el motivo");
+        const colorNuevo = h.querySelector("#cColor").value; const cambiaColor = !R.mismoColor(colorNuevo, g.color || "");
         let cambios = 0;
         for (const f of h.querySelectorAll("[data-lote]")){
           const l = g.lotes.find(x => x.id === f.dataset.lote); const nuevo = Math.max(0, Math.floor(Number(f.querySelector("input").value) || 0));
           if (nuevo !== l.cantidad){ await Almacen.ajustaLote(l.id, nuevo - l.cantidad, E.yo, mot, origen()); cambios++; }
+          if (cambiaColor && nuevo > 0){ try { await Almacen.cambiaColor("lote", l.id, colorNuevo, E.yo, mot, origen()); cambios++; } catch(e){ grita(e.message); } }
         }
-        cierraHoja(); grita(cambios ? "Corregido" : "Sin cambios"); pintaTodo();
+        if (cambiaColor) E.sel = { tipo: "mueble", k: g.modelo_id + "|" + colorNuevo, etapa: g.etapa };
+        cierraHoja(); grita(cambios ? (cambiaColor ? "Corregido · ahora en " + nombreColor(colorNuevo) : "Corregido") : "Sin cambios"); pintaTodo();
       };
     });
 }
@@ -461,6 +465,7 @@ function filaPiezaHtml(p){
   const eq = R.esExtra(m) ? "pieza extra" : e.sinFicha ? "sin ficha, no se puede calcular" : e.noLleva ? "este modelo no lleva " + u
     : "<b>" + esc(piezasTxt) + "</b>" + (e.sobran ? ' <span class="sello roj">' + esc(R.textoFaltan(e, u)) + '</span>' : "");
   const sel = E.sel && E.sel.tipo === "pieza" && E.sel.id === p.id;
+  const sv = sirvenPara(p, m);
   const paso = pasoPieza(p, m);
   let botones = "";
   if (R.admiteAltaPieza(cat)) botones += '<button class="tecla" data-menos="' + esc(p.id) + '"' + (n < paso ? " disabled" : "") + '>−' + (paso > 1 ? paso : "") + '</button><span class="cant">' + n + '</span><button class="tecla" data-mas="' + esc(p.id) + '">＋' + (paso > 1 ? paso : "") + '</button>';
@@ -472,7 +477,7 @@ function filaPiezaHtml(p){
     '<div class="sub">' + chipColor(p.color) + '</div>' +
     '<div class="apodos">' + chipColor(p.color) + '</div>' +
     '<div class="cifra">' + (conJuegos ? '<b>' + e.muebles + '</b><small>' + (e.muebles === 1 ? "juego" : "juegos") + '</small>' : '<b>' + n + '</b><small>' + esc(u) + '</small>') + '</div>' +
-    '<div class="ultimo"><span>' + eq + '</span></div>' +
+    '<div class="ultimo"><span>' + eq + '</span>' + (sv.length ? '<small class="sirve">sirven para: ' + esc(textoSirven(sv, 4)) + '</small>' : "") + '</div>' +
     '<div class="stepper">' + botones + '</div></div>';
 }
 /* Cuánto mueve cada toque de − y ＋: 1 pieza, o un juego completo si está "Por juego" y el modelo tiene ficha */
@@ -525,7 +530,8 @@ function htmlDetallePieza(){
     (!R.esExtra(m) && !e.sinFicha && !e.noLleva
       ? '<div class="grande-cant"><b>' + e.muebles + '</b><span>' + (e.muebles === 1 ? "juego" : "juegos") + '<br>= <b style="font-size:13px;color:var(--tinta2)">' + n + ' ' + esc(R.PIEZAS[cat].unidad) + '</b>' + (e.sobran ? "<br><span class='sello roj'>" + esc(R.textoFaltan(e, R.PIEZAS[cat].unidad)) + "</span>" : "") + '</span></div>'
       : '<div class="grande-cant"><b>' + n + '</b><span>' + esc(R.PIEZAS[cat].unidad) + (R.esExtra(m) ? "<br>pieza extra" : e.sinFicha ? "<br>sin ficha: no se puede calcular" : e.noLleva ? "<br>este modelo no lleva " + esc(R.PIEZAS[cat].unidad) : "") + '</span></div>') +
-    '<dl class="ficha">' + (m ? (R.esExtra(m) ? '<dt>Qué es</dt><dd>pieza extra del catálogo (sin ficha de mueble)</dd>' : '<dt>Por mueble</dt><dd>' + esc(fichaCorta(m)) + '</dd>') : '<dt>Ficha</dt><dd style="color:var(--rojo)">este modelo no está en el catálogo</dd>') + '</dl>' +
+    '<dl class="ficha">' + (m ? (R.esExtra(m) ? '<dt>Qué es</dt><dd>pieza extra del catálogo (sin ficha de mueble)</dd>' : '<dt>Por mueble</dt><dd>' + esc(fichaCorta(m)) + '</dd>') : '<dt>Ficha</dt><dd style="color:var(--rojo)">este modelo no está en el catálogo</dd>') +
+      (sirvenPara(p, m).length ? '<dt>Sirven para</dt><dd>' + esc(textoSirven(sirvenPara(p, m))) + '</dd>' : "") + '</dl>' +
     '<div class="acciones">' + (emb ? '<button class="btn vino" data-emb>Embisagrar</button>' : "") + (sig ? '<button class="btn' + (emb ? "" : " vino") + '" data-pasar>Pasar a ' + esc(R.PIEZAS[sig].corto.toLowerCase()) + ' →</button>' : "") + '<button class="btn" data-corrige>Corregir cantidad</button>' + (e.sinFicha && m && !R.esExtra(m) ? '<button class="btn" data-ficha>Completar ficha</button>' : "") + '</div>' +
     '<h3>Últimos movimientos</h3>' + (movs.length ? movs.map(lineaMov).join("") : '<div class="vacio" style="padding:14px"><p style="margin:0">Todavía nada.</p></div>');
 }
@@ -688,21 +694,26 @@ function hojaCorregirPieza(p){
   abreHoja('<h3>Corregir cantidad</h3><p class="guia">' + esc(p.modelo) + ' · ' + esc(nombreColor(p.color)) + ' · ' + esc(R.PIEZAS[p.categoria].nombre) + ' · ahora hay ' + (por > 1 ? '<b>' + plural(e0.muebles, "juego", "juegos") + '</b> (' + n + ' ' + esc(u) + (e0.sobran ? ", " + esc(R.textoFaltan(e0, u)) : "") + ')' : '<b>' + n + '</b> ' + esc(u)) + '.</p>' +
     (por > 1 ? '<div class="cats" id="cUnidad" style="margin-bottom:8px"><button class="cat on" data-u="juegos">Por juego (' + por + ')</button><button class="cat" data-u="piezas">Por pieza</button></div>' : "") +
     '<label class="campo"><span id="cQue">Contado' + (por > 1 ? " (juegos)" : "") + '</span><input id="cCant" type="number" inputmode="numeric" min="0" value="' + (por > 1 ? e0.muebles : n) + '"></label><p class="guia" id="cEq"></p>' +
-    '<label class="campo"><span>Motivo (obligatorio)</span><input id="cMot" placeholder="conteo físico, se rompieron 2…"></label>' +
+    campoColor(p.color, false, "cColor").replace("Color (si ya se sabe)", "Color (cámbialo si se capturó mal)") +
+    '<label class="campo"><span>Motivo (obligatorio)</span><input id="cMot" placeholder="conteo físico, se rompieron 2, era negro…"></label>' +
     '<button class="btn vino grande" id="cOk">Guardar</button>',
     h => {
       const inp = h.querySelector("#cCant");
       const piezasNuevas = () => Math.max(0, Math.floor(Number(inp.value || 0))) * (enJuegos ? por : 1);
       const traduce = () => { const v = piezasNuevas(); const e = R.equivalencia(v, por || null); h.querySelector("#cEq").textContent = por > 1 ? (enJuegos ? Math.floor(Number(inp.value || 0)) + " juegos = " + v + " " + u : v + " " + u + " = " + plural(e.muebles, "juego", "juegos") + (e.sobran ? ", " + R.textoFaltan(e, u) : "")) : ""; };
-      h.querySelectorAll("#cUnidad [data-u]").forEach(b => b.onclick = () => { enJuegos = b.dataset.u === "juegos"; h.querySelectorAll("#cUnidad [data-u]").forEach(x => x.classList.toggle("on", x === b)); h.querySelector("#cQue").textContent = enJuegos ? "Contado (juegos)" : "Contado (" + u + ")"; inp.value = enJuegos ? Math.floor(n / por) : n; traduce(); inp.focus(); inp.select(); });
-      inp.oninput = traduce; traduce();
+      // Si no se toca la cantidad, NO se corrige nada (en "por juego" las sueltas no se redondean hacia abajo)
+      let tocado = false;
+      h.querySelectorAll("#cUnidad [data-u]").forEach(b => b.onclick = () => { enJuegos = b.dataset.u === "juegos"; tocado = false; h.querySelectorAll("#cUnidad [data-u]").forEach(x => x.classList.toggle("on", x === b)); h.querySelector("#cQue").textContent = enJuegos ? "Contado (juegos)" : "Contado (" + u + ")"; inp.value = enJuegos ? Math.floor(n / por) : n; traduce(); inp.focus(); inp.select(); });
+      inp.oninput = () => { tocado = true; traduce(); }; traduce();
       inp.focus(); inp.select();
       h.querySelector("#cOk").onclick = async () => {
         const mot = h.querySelector("#cMot").value.trim(); if (!mot) return grita("Escribe el motivo");
-        const nuevo = piezasNuevas();
+        const nuevo = tocado ? piezasNuevas() : n; const colorNuevo = h.querySelector("#cColor").value;
         cierraHoja();
         if (nuevo !== n){ E.pend.delete(p.id); await Almacen.ajustaPieza(p, nuevo - n, E.yo, mot, origen(), "", "ajuste"); }
-        grita("Guardado"); pintaTodo();
+        let mv = null;
+        if (!R.mismoColor(colorNuevo, p.color || "") && nuevo > 0){ try { mv = await Almacen.cambiaColor("pieza", p.id, colorNuevo, E.yo, mot, origen()); if (mv) E.sel = { tipo: "pieza", id: mv.pieza_id }; } catch(e){ grita(e.message); } }
+        grita(mv ? "Guardado · ahora en " + nombreColor(colorNuevo) : "Guardado"); pintaTodo();
       };
     });
 }
@@ -735,12 +746,24 @@ function pideQuien(regla, texto, llave){
 function cierraHojaSin(){ E.resolverQuien = null; cierraHoja(); }
 
 /* ═══════════════ LISTOS PARA PREPARAR ═══════════════ */
-/* Piezas que alcanzan para un modelo: las suyas, y cajones/parches también del guacal */
+/* Piezas que alcanzan para un modelo: las suyas, cajones/parches del guacal, y puertas/cajones de los modelos compatibles */
 function piezasParaListos(m){
   const r = piezasDe(m.id); const gu = R.guacalDe(m);
   if (gu && gu !== m.id){ const pg = piezasDe(gu); ["cajones_pintados", "parches_pintados"].forEach(c => { if (pg[c]) r[c] = (r[c] || 0) + pg[c]; }); }
+  R.compatibles(m, "cajones", E.modelos).forEach(id => { const pc = piezasDe(id); if (pc.cajones_pintados) r.cajones_pintados = (r.cajones_pintados || 0) + pc.cajones_pintados; });
+  R.compatibles(m, "puertas", E.modelos).forEach(id => { const pc = piezasDe(id); if (pc.puertas_pintadas) r.puertas_pintadas = (r.puertas_pintadas || 0) + pc.puertas_pintadas; });
   return r;
 }
+/* Para qué otros modelos sirven estas piezas (guacal → sus variantes; compatibles de ficha), con los juegos que alcanzan */
+function sirvenPara(p, m){
+  if (!m || R.esExtra(m)) return []; const cat = p.categoria; const parte = R.parteDeCategoria(cat); if (!parte) return [];
+  const n = vivoPieza(p); const ids = [];
+  if (R.esGuacal(m) && parte !== "puertas") modelosActivos().filter(v => v.guacal === m.id).forEach(v => ids.push(v.id));
+  if (parte !== "parches") R.compatibles(m, parte, E.modelos).forEach(id => { if (!ids.includes(id)) ids.push(id); });
+  return ids.map(id => modeloDe(id)).filter(v => v && v.activo !== false).map(v => { const por = R.piezasPorMueble(v, cat); return { modelo: v, por, juegos: por > 0 ? Math.floor(n / por) : null }; })
+    .sort((a, b) => (b.juegos || 0) - (a.juegos || 0) || (sinAcento(a.modelo.nombre) < sinAcento(b.modelo.nombre) ? -1 : 1));
+}
+const textoSirven = (lista, max) => lista.slice(0, max || lista.length).map(x => (x.juegos == null ? "? " : x.juegos + " ") + (x.juegos === 1 ? "juego " : "juegos ") + x.modelo.nombre).join(" · ") + (max && lista.length > max ? " · y " + (lista.length - max) + " más" : "");
 function calculaListos(){
   const r = [];
   ["pintado", "mdf_pintado"].forEach(et => gruposMueble(et).forEach(g => {
@@ -1212,6 +1235,12 @@ function hojaModelo(m, nombreSugerido){
   // Modelos que se arman con este guacal (se escogen aquí, en la ficha del guacal)
   const candidatos = () => modelosActivos().filter(x => !R.esExtra(x) && !R.esGuacal(x) && x.id !== m.id);
   let compat = m.id ? candidatos().filter(x => x.guacal === m.id).map(x => x.id) : [];
+  // Cajones y puertas compartidos con otros modelos (sin ser guacal)
+  const comp = { cajones: (m.cajones_para || []).slice(), puertas: (m.puertas_para || []).slice() };
+  const candComp = () => modelosActivos().filter(x => !R.esExtra(x) && x.id !== m.id);
+  const buscaCon = (id, ph) => campoBuscaLista(ph).replace('id="rBusca"', 'id="' + id + '"');
+  const bloqueComp = parte => '<details class="plegable" id="mPleg' + parte + '"' + (comp[parte].length ? " open" : "") + '><summary>Sus ' + parte + ' también sirven para… <span class="n" id="mN' + parte + '">' + comp[parte].length + '</span></summary>' +
+    '<p class="guia">Marca los modelos que usan los mismos ' + parte + ' que este. Vale en los dos sentidos y se puede cambiar cuando quieras.</p>' + buscaCon("mBusca" + parte, "Buscar modelo…") + '<div class="cats" id="mSel' + parte + '"></div><div class="sugerencias" id="mLista' + parte + '"></div></details>';
   const num = (id, txt, v) => '<label class="campo"><span>' + txt + '</span><input id="' + id + '" type="number" inputmode="numeric" min="0" value="' + (v == null ? "" : v) + '" placeholder="falta dato"></label>';
   const siNo = (id, txt, v) => '<div class="campo"><span>' + txt + '</span><div class="opcion-si-no" id="' + id + '"><button class="cat' + (v === true ? " on" : "") + '" data-v="1">Sí</button><button class="cat' + (v === false ? " on" : "") + '" data-v="0">No</button><button class="cat' + (v == null ? " on" : "") + '" data-v="">No sé</button></div></div>';
   abreHoja('<h3>' + (nuevo ? "Modelo nuevo" : "Ficha del modelo") + '</h3>' + (m.pendiente ? '<div class="candado" style="margin-bottom:10px"><span><b>Por revisar.</b> ' + esc(m.nota || "Entró con la carga del 2 de octubre; confirma el nombre y la ficha.") + ' Al guardar se quita la marca.</span></div>' : "") + '<p class="guia">Con esta ficha el sistema traduce puertas y cajones a muebles. Si no sabes un dato, déjalo vacío: el sistema dirá «falta dato» en vez de inventar.</p>' +
@@ -1222,6 +1251,7 @@ function hojaModelo(m, nombreSugerido){
     '<div id="mCompat"' + (m.es_guacal ? "" : " hidden") + ' style="margin:0 0 12px"><div class="grupo-h">Modelos que se arman con este guacal</div><p class="guia">Marca del catálogo los modelos a los que se les cuelgan sus puertas sobre este guacal. Puedes agregar o quitar cuando quieras.</p>' +
       campoBuscaLista("Buscar modelo…") + '<div class="cats" id="mCompatSel"></div><div class="sugerencias" id="mCompatLista"></div></div>' +
     (guacalVivo(m) ? '<p class="guia" style="margin:-4px 0 10px">Este modelo se arma sobre el guacal <b>' + esc(guacalVivo(m).nombre) + '</b>. Eso se cambia desde la ficha de ese guacal.</p>' : "") +
+    bloqueComp("cajones") + bloqueComp("puertas") +
     num("mCajones", "Cajones", m.cajones) +
     '<div class="grupo-h">Puertas</div><div class="dupla">' + num("mPG", "Grandes", m.puertas_grandes) + num("mPGL", "Grandes con luna", m.puertas_grandes_luna) + '</div>' +
     '<div class="dupla">' + num("mPC", "Chicas", m.puertas_chicas) + num("mPCL", "Chicas con luna", m.puertas_chicas_luna) + '</div>' +
@@ -1244,6 +1274,19 @@ function hojaModelo(m, nombreSugerido){
       };
       g("#rBusca").oninput = pintaCompat; pintaCompat();
       g("#mEsGuacal").onchange = e => { g("#mCompat").hidden = !e.target.checked; };
+      ["cajones", "puertas"].forEach(parte => {
+        const pinta = () => {
+          const qq = g("#mBusca" + parte).value.trim(); const todos = candComp();
+          // también los que me marcaron a mí (en el otro sentido) se ven, en gris, para que se entienda
+          const otros = todos.filter(x => (x[R.CAMPO_COMPAT[parte]] || []).includes(m.id) && !comp[parte].includes(x.id));
+          g("#mSel" + parte).innerHTML = comp[parte].map(id => modeloDe(id)).filter(Boolean).map(x => '<button class="cat on" data-cp="' + esc(x.id) + '">' + esc(x.nombre) + ' ✕</button>').join("") + otros.map(x => '<button class="cat" data-cp="' + esc(x.id) + '" title="Lo marcó la ficha de ese modelo">' + esc(x.nombre) + ' (desde su ficha)</button>').join("") || '<span class="guia">Todavía ninguno.</span>';
+          g("#mN" + parte).textContent = comp[parte].length + otros.length;
+          const l = (qq ? Busca.busca(qq, todos, x => x.nombre) : todos.filter(x => x.familia === (g("#mFamilia").value.trim() || m.familia))).filter(x => !comp[parte].includes(x.id)).slice(0, 10);
+          g("#mLista" + parte).innerHTML = l.map(x => '<button data-cp="' + esc(x.id) + '">' + esc(x.nombre) + '<small>' + esc(fichaCorta(x)) + '</small></button>').join("") || (qq ? '<div class="sin-hallar">No encontré ese modelo.</div>' : '<div class="sin-hallar">Escribe arriba para buscar en todo el catálogo.</div>');
+          h.querySelectorAll("#mPleg" + parte + " [data-cp]").forEach(b => b.onclick = () => { const id = b.dataset.cp; comp[parte] = comp[parte].includes(id) ? comp[parte].filter(x => x !== id) : comp[parte].concat(id); pinta(); });
+        };
+        g("#mBusca" + parte).oninput = pinta; pinta();
+      });
       const suma = () => { const vs = ["#mPG", "#mPGL", "#mPC", "#mPCL"].map(id => g(id).value); if (vs.every(v => v !== "")) g("#mTotal").value = vs.reduce((s,v) => s + Number(v), 0); };
       ["#mPG", "#mPGL", "#mPC", "#mPCL"].forEach(id => g(id).oninput = suma);
       const leeNum = id => g(id).value === "" ? null : Math.max(0, Math.floor(Number(g(id).value)));
@@ -1252,8 +1295,8 @@ function hojaModelo(m, nombreSugerido){
         const repetido = E.modelos.find(x => x.id !== m.id && x.activo !== false && sinAcento(x.nombre) === sinAcento(nombre)); if (repetido) return grita("Ya existe un modelo con ese nombre");
         const esG = g("#mEsGuacal").checked;
         if (!esG && m.es_guacal && compat.length && !confirm("Al dejar de ser guacal, " + plural(compat.length, "modelo", "modelos") + " se desligan. ¿Seguro?")) return;
-        const datos = { nombre, familia: g("#mFamilia").value.trim() || nombre.split(" ")[0], tipo, pendiente: false, nota: "", guacal: esG ? null : (m.guacal || null), es_guacal: esG, cajones: leeNum("#mCajones"), puertas_grandes: leeNum("#mPG"), puertas_grandes_luna: leeNum("#mPGL"), puertas_chicas: leeNum("#mPC"), puertas_chicas_luna: leeNum("#mPCL"), total_puertas: leeNum("#mTotal"), parches: leeNum("#mParches"), lleva_parches: leeNum("#mParches") == null ? null : leeNum("#mParches") > 0, lleva_respaldo: respaldo, editado_por: E.yo };
-        const vale = k => k === "es_guacal" ? !!m[k] : (m[k] == null ? null : m[k]);
+        const datos = { nombre, familia: g("#mFamilia").value.trim() || nombre.split(" ")[0], tipo, pendiente: false, nota: "", guacal: esG ? null : (m.guacal || null), es_guacal: esG, cajones_para: comp.cajones.slice().sort(), puertas_para: comp.puertas.slice().sort(), cajones: leeNum("#mCajones"), puertas_grandes: leeNum("#mPG"), puertas_grandes_luna: leeNum("#mPGL"), puertas_chicas: leeNum("#mPC"), puertas_chicas_luna: leeNum("#mPCL"), total_puertas: leeNum("#mTotal"), parches: leeNum("#mParches"), lleva_parches: leeNum("#mParches") == null ? null : leeNum("#mParches") > 0, lleva_respaldo: respaldo, editado_por: E.yo };
+        const vale = k => k === "es_guacal" ? !!m[k] : (k === "cajones_para" || k === "puertas_para") ? (m[k] || []).slice().sort() : k === "parches" ? R.parchesDe(m) : k === "lleva_parches" ? (R.parchesDe(m) == null ? null : R.parchesDe(m) > 0) : (m[k] == null ? null : m[k]);
         const cambios = nuevo ? "modelo nuevo" : Object.keys(datos).filter(k => !["editado_por", "pendiente", "nota"].includes(k) && JSON.stringify(datos[k]) !== JSON.stringify(vale(k))).map(k => k.replace(/_/g, " ") + ": " + (vale(k) == null ? "vacío" : vale(k)) + " → " + (datos[k] == null ? "vacío" : datos[k])).join(" · ");
         const ligaCambia = E.modelos.some(x => x.id !== m.id && ((esG && compat.includes(x.id)) !== (x.guacal === m.id)));
         if (!nuevo && !cambios && !m.pendiente && !ligaCambia){ cierraHoja(); return; }
@@ -1370,6 +1413,7 @@ function descMov(m){
     sub = esc(m.motivo || "salió del almacén") + " · tenía: " + esc(con.join(", ") || "nada marcado") + (fal.length ? ' · <span class="sello roj">le faltaban: ' + esc(fal.join(", ")) + '</span>' : ' · <span class="sello ver">completo</span>'); }
   else if (m.tipo === "preparado") sub = "se preparó · salió de " + esc(et(m.etapa_de)) + (m.hecho_por ? " · preparó " + esc(m.hecho_por) : "") + (m.desglose && m.desglose.length ? " · descontó: " + m.desglose.map(d => d.cantidad + " " + esc(d.de)).join(", ") : "") + (m.motivo ? " · " + esc(m.motivo) : "");
   else if (m.tipo === "plan") sub = esc(et(m.etapa_de)) + " → plan del día (" + esc(et(m.etapa_a)) + ")" + (m.motivo ? " · " + esc(m.motivo) : "");
+  else if (m.tipo === "traslado" && m.etapa_de && m.etapa_de === m.etapa_a) sub = esc(m.motivo || ("cambio de color en " + et(m.etapa_a))) + " · en " + esc(et(m.etapa_a));
   else if (m.tipo === "traslado") sub = esc(et(m.etapa_de)) + " → " + esc(et(m.etapa_a)) + (m.hecho_por ? " · " + esc(m.etapa_a === "puertas_lijadas_bisagras" ? "bisagras: " : m.etapa_a === "armado" ? "armó " : "pintó ") + esc(m.hecho_por) : "") + (m.desglose && m.desglose.length ? " · de: " + m.desglose.map(d => esc(d.de) + " " + d.cantidad).join(", ") : "");
   else if (m.tipo === "alta" && m.etapa_a) sub = "entró a " + esc(et(m.etapa_a)) + (m.hecho_por ? " · " + esc(m.etapa_a === "mdf" ? "hizo " : "maquiló ") + esc(m.hecho_por) : "") + (m.motivo ? " · " + esc(m.motivo) : "");
   else if (m.tipo === "alta" && m.categoria) sub = "entró a " + esc(et(m.categoria)) + (m.hecho_por ? " · pintó " + esc(m.hecho_por) : "") + (m.motivo ? " · " + esc(m.motivo) : "");
@@ -1402,7 +1446,7 @@ function pintaBitacora(){
   let ms = E.movimientos.slice();
   if (q("bitacora")) ms = Busca.busca(q("bitacora"), ms, m => [m.nombre, m.color, m.persona, m.hecho_por, m.motivo, (R.ETAPAS[m.etapa_a] || R.PIEZAS[m.etapa_a || m.categoria] || {}).nombre].filter(Boolean).join(" "));
   const dias = {};
-  ms.forEach(m => { const d = (m.creado || "").slice(0,10); (dias[d] = dias[d] || []).push(m); });
+  ms.forEach(m => { const d = m.creado ? Almacen.diaLocal(m.creado) : ""; (dias[d] = dias[d] || []).push(m); });
   const ord = Object.keys(dias).sort().reverse().slice(0,30);
   if (!ord.length){ caja.innerHTML = q("bitacora") ? sinHallar("bitacora", "eso en la bitácora") : '<div class="vacio"><b>Todavía no hay movimientos</b><p>Cada registro, paso de etapa o corrección queda aquí con fecha, hora, quién lo capturó y quién hizo el trabajo.</p></div>'; return; }
   caja.innerHTML = ord.map(d => '<div class="dia">' + esc(fechaLarga(d)) + '</div>' + dias[d].sort((a,b) => a.creado < b.creado ? 1 : -1).map(m => {
@@ -1634,7 +1678,8 @@ function reportePedidos(){
             l => (l.color || "sin color") + (k === "preparado" && R.textoColores(l) ? " · " + R.textoColores(l) : "") + (guacal && l.modelo_id === guacal.id ? " (guacal)" : ""),
             l => k === "preparado" ? R.coincideCombo(x.color, l) : R.mismoColor(l.color, d.mueble));
           const t = cs.reduce((s,c) => s + c.n, 0); return t + " " + nombre + (t ? " (" + cs.map(c => marca(c) + c.n + " " + c.c).join(", ") + ")" : ""); };
-        const pz = (ks, nombre, por, parte) => { const cs = porColor(E.piezas.filter(q => ks.includes(q.categoria) && (parte === "puertas" ? q.modelo_id === m.id : deModelo(q))), vivoPieza, q => (q.color || "sin color") + (guacal && q.modelo_id === guacal.id ? " (guacal)" : ""), q => R.mismoColor(q.color, d[parte])); const t = cs.reduce((s,c) => s + c.n, 0);
+        const compatDe = parte => (parte === "puertas" || parte === "cajones") ? R.compatibles(m, parte, E.modelos) : [];
+        const pz = (ks, nombre, por, parte) => { const cp = compatDe(parte); const cs = porColor(E.piezas.filter(q => ks.includes(q.categoria) && ((parte === "puertas" ? q.modelo_id === m.id : deModelo(q)) || cp.includes(q.modelo_id))), vivoPieza, q => (q.color || "sin color") + (guacal && q.modelo_id === guacal.id ? " (guacal)" : cp.includes(q.modelo_id) ? " (de " + (modeloDe(q.modelo_id) || {}).nombre + ")" : ""), q => R.mismoColor(q.color, d[parte])); const t = cs.reduce((s,c) => s + c.n, 0);
           const eq = n => por == null ? "" : por === 0 ? "" : " para " + Math.floor(n / por);
           if (por === 0) return nombre + ": no lleva"; if (!t) return nombre + " para 0";
           return nombre + " para " + (por ? Math.floor(t / por) : "?") + " (" + cs.map(c => marca(c) + c.n + " " + c.c + eq(c.n)).join(", ") + ")" + (por == null ? " · sin ficha" : ""); };
@@ -1659,7 +1704,7 @@ function reporteMovimientos(){
   semanas.forEach(w => {
     const ini = w.sab.toISOString(); const fin = new Date(w.sab); fin.setDate(fin.getDate() + 7); const finIso = fin.toISOString();
     const ms = E.movimientos.filter(m => m.creado >= ini && m.creado < finIso && m.tipo !== "catalogo");
-    const dias = {}; ms.forEach(m => { const d = m.creado.slice(0, 10); (dias[d] = dias[d] || []).push(m); });
+    const dias = {}; ms.forEach(m => { const d = Almacen.diaLocal(m.creado); (dias[d] = dias[d] || []).push(m); });
     Object.keys(dias).sort().forEach(d => {
       const filas = dias[d].sort((a, b) => a.creado < b.creado ? -1 : 1).map(m => { const x = descMov(m); return [reloj(m.creado), (m.tipo === "traslado" ? "→" : m.delta > 0 ? "+" : "") + (m.delta || "·"), x.titulo.replace(/<[^>]+>/g, ""), x.sub.replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " "), (m.persona || "?") + (m.origen ? " · " + m.origen : "")]; });
       grupos.push({ zona: textoSemana(w.sab), titulo: fechaLarga(d), total: filas.length, filas });
@@ -1741,12 +1786,13 @@ function hojaColgar(p){
   const comp = R.componentes(m).find(c => c.k === k);
   if (!comp) return grita("Según la ficha, " + m.nombre + " no lleva " + k);
   const gu = R.guacalDe(m); const guacal = gu !== m.id ? modeloDe(gu) : null;
-  const grupos = masRecientePrimero(gruposMueble("pintado").concat(gruposMueble("mdf_pintado")).filter(g => g.modelo_id === m.id || (guacal && g.modelo_id === guacal.id))
-    .concat(gruposMueble("preparado").filter(g => g.modelo_id === m.id && !(g.partes || {})[k])));
-  if (!grupos.length) return grita("No hay muebles pintados de " + m.nombre + (guacal ? " ni de su guacal (" + guacal.nombre + ")" : "") + " para ponerles " + k + ". Primero pasa el mueble a pintado." + (!guacal && R.esGuacal(m) === false ? " Si este modelo se arma sobre un guacal compartido, ponlo en su ficha." : ""));
+  const compat = k === "parches" ? [] : R.compatibles(m, k, E.modelos);     // modelos que usan estas mismas puertas/cajones
+  const grupos = masRecientePrimero(gruposMueble("pintado").concat(gruposMueble("mdf_pintado")).filter(g => g.modelo_id === m.id || (guacal && g.modelo_id === guacal.id) || compat.includes(g.modelo_id))
+    .concat(gruposMueble("preparado").filter(g => (g.modelo_id === m.id || compat.includes(g.modelo_id)) && !(g.partes || {})[k])));
+  if (!grupos.length) return grita("No hay muebles pintados de " + m.nombre + (guacal ? " ni de su guacal (" + guacal.nombre + ")" : "") + (compat.length ? " ni de los modelos compatibles" : "") + " para ponerles " + k + ". Primero pasa el mueble a pintado." + (!guacal && R.esGuacal(m) === false ? " Si este modelo se arma sobre un guacal compartido, ponlo en su ficha." : ""));
   abreHoja('<h3>' + (k === "puertas" ? "Colgar puertas" : "Poner " + k) + '</h3><p class="guia"><b>' + esc(p.modelo) + '</b> · ' + esc(nombreColor(p.color)) + ' · hay <b>' + vivoPieza(p) + '</b> ' + esc(R.PIEZAS[p.categoria].unidad) + ' (' + esc(R.textoEquivalencia(vivoPieza(p), p.categoria, m).replace(/^[^=]*= /, "")) + '). ¿A qué muebles se les ponen? No importa el color del mueble.</p>' +
-    '<div class="sugerencias">' + grupos.map((g, i) => '<button data-g="' + i + '">' + esc(g.modelo) + (guacal && g.modelo_id === guacal.id ? ' <span class="chip">guacal</span>' : "") + ' · ' + esc(nombreColor(g.color)) + ' · ' + esc(R.ETAPAS[g.etapa].nombre) + (g.etapa === "preparado" ? " (con " + esc(R.partesTexto(m, g) || "nada") + ")" : "") + '<small>' + g.total + ' disponibles · ' + esc(g.lotes.map(l => R.firmaDe(l) + " " + l.cantidad).join(" · ")) + '</small></button>').join("") + '</div>',
-    h => h.querySelectorAll("[data-g]").forEach(b => b.onclick = () => hojaPreparar(grupos[Number(b.dataset.g)], { modelo: m, pref: k })));
+    '<div class="sugerencias">' + grupos.map((g, i) => '<button data-g="' + i + '">' + esc(g.modelo) + (guacal && g.modelo_id === guacal.id ? ' <span class="chip">guacal</span>' : compat.includes(g.modelo_id) ? ' <span class="chip">compatible</span>' : "") + ' · ' + esc(nombreColor(g.color)) + ' · ' + esc(R.ETAPAS[g.etapa].nombre) + (g.etapa === "preparado" ? " (con " + esc(R.partesTexto(m, g) || "nada") + ")" : "") + '<small>' + g.total + ' disponibles · ' + esc(g.lotes.map(l => R.firmaDe(l) + " " + l.cantidad).join(" · ")) + '</small></button>').join("") + '</div>',
+    h => h.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { const g = grupos[Number(b.dataset.g)]; hojaPreparar(g, { modelo: compat.includes(g.modelo_id) ? modeloDe(g.modelo_id) : m, pref: k }); }));
 }
 /* Renglones de pedidos que todavía faltan (no surtidos), con su modelo del catálogo */
 function pendientesPedido(filtro){

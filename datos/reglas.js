@@ -253,6 +253,17 @@
   let guacalVive = null; const conGuacalVivo = f => { guacalVive = f; };
   const guacalDe = m => { if (!m) return null; const g = m.guacal; if (!g) return m.id; return guacalVive && !guacalVive(g) ? m.id : g; };
   const mismoGuacal = (a, b) => !!a && !!b && (a.id === b.id || guacalDe(a) === guacalDe(b));
+  /* Cajones y puertas compartidos entre modelos (sin ser guacal): en la ficha se marca "sus cajones
+     también sirven para…" (`cajones_para`) o "sus puertas…" (`puertas_para`). Vale en los dos
+     sentidos: si los de A sirven para B, los de B sirven para A. Devuelve ids (sin el propio). */
+  const CAMPO_COMPAT = { cajones: "cajones_para", puertas: "puertas_para" };
+  function compatibles(modelo, parte, modelos){
+    const campo = CAMPO_COMPAT[parte]; if (!modelo || !campo) return [];
+    const r = new Set((modelo[campo] || []).filter(id => id && id !== modelo.id));
+    (modelos || []).forEach(x => { if (x && x.id !== modelo.id && x.activo !== false && (x[campo] || []).includes(modelo.id)) r.add(x.id); });
+    return Array.from(r);
+  }
+  const parteDeCategoria = cat => (PIEZAS[cat] || {}).unidad === "puertas" ? "puertas" : (PIEZAS[cat] || {}).unidad === "cajones" ? "cajones" : (PIEZAS[cat] || {}).unidad === "parches" ? "parches" : null;
 
   /* ── Colores. Muebles, puertas, cajones y parches se pintan por separado y solo llevan un
      color LISO. Las combinaciones ("Negro puertas grises") solo existen en los pedidos;
@@ -305,7 +316,7 @@
   const R = { ETAPAS, ETAPAS_VISIBLES, CADENA, PIEZAS, PESTANAS_PIEZA, CADENA_PUERTAS, CADENA_CAJONES, CADENA_PARCHES, PIEZAS_VIEJAS, RESPONSABLES, tipoDe, cadenaDe, primeraEtapa, siguienteEtapa, anteriorEtapa,
     siguientePieza, siguientePiezaDe, anteriorPieza, cadenaPieza, embisagra, pestanaDe, categoriasDePestana, admiteAlta, admiteAltaPieza, sePintaEn, parchesDe, necesitaParaPreparar, componentes, faltanPartes, partesTexto, completo, preparadoCompletoDeVerdad, esExtra, extraAdmite,
     responsables, origenDe, firmaDe, validaTraslado, piezasPorMueble, equivalencia, textoEquivalencia, textoFaltan, listos, ficha,
-    esGuacal, guacalDe, mismoGuacal, conGuacalVivo, COLORES_LISOS, mismoColor, esColorLiso, desarmaColor, colorParte, textoColores, coincideCombo };
+    esGuacal, guacalDe, mismoGuacal, conGuacalVivo, compatibles, parteDeCategoria, CAMPO_COMPAT, COLORES_LISOS, mismoColor, esColorLiso, desarmaColor, colorParte, textoColores, coincideCombo };
   if (typeof module !== "undefined" && module.exports) module.exports = R;
   raiz.Reglas = R;
 })(typeof window !== "undefined" ? window : globalThis);
