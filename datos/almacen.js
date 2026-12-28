@@ -22,7 +22,8 @@
 window.Almacen = (() => {
   "use strict";
   const TABLAS = ["modelo", "lote", "pieza", "producto", "movimiento", "recado", "persona", "pedido", "meta", "plan", "kpi"];
-  const LIMITE = { movimiento: 1500, recado: 300, pedido: 400, persona: 200, producto: 2000, modelo: 600, lote: 4000, pieza: 4000, meta: 50, plan: 400, kpi: 8000 };
+  const LIMITE = { movimiento: 1500, recado: 600, pedido: 400, persona: 200, producto: 2000, modelo: 600, lote: 4000, pieza: 4000, meta: 50, plan: 400, kpi: 8000 };
+  const DIAS_GUARDAR = 92;      // bitácora y recados hechos: 3 meses
   const recibido = {};          // colecciones que YA llegaron de la nube en esta sesión (para no limpiar con la copia vieja del aparato)
   const esperando = [];
   let fb = null;
@@ -90,6 +91,13 @@ window.Almacen = (() => {
     mandaBatch(escrituras, movs);
   }
 
+  /* Firebase rechaza la escritura COMPLETA si un solo campo va `undefined` (así fallaba Deshacer en los
+     muebles). Todo lo que sube pasa por aquí: quita esos campos sin tocar los increment de Firestore. */
+  function limpio(v){
+    if (Array.isArray(v)) return v.filter(x => x !== undefined).map(limpio);
+    if (!v || typeof v !== "object" || Object.getPrototypeOf(v) !== Object.prototype) return v;
+    const r = {}; Object.keys(v).forEach(k => { if (v[k] !== undefined) r[k] = limpio(v[k]); }); return r;
+  }
   function enCamino(promesa){
     pendientes++; avisarEstado();
     return promesa.catch(falla).finally(() => { pendientes--; avisarEstado(); });
@@ -99,7 +107,11 @@ window.Almacen = (() => {
   function consulta(t){
     let q = db.collection(t);
     if (t === "producto") return q.where("activo", "==", true).limit(LIMITE.producto);
-    if (t === "persona" || t === "modelo" || t === "pieza" || t === "meta" || t === "plan" || t === "kpi") return q.limit(LIMITE[t]);
+    if (t === "persona" || t === "modelo" || t === "pieza" || t === "meta" || t === "plan") return q.limit(LIMITE[t]);
+    // Se guardan 3 meses, pero cada aparato solo baja lo reciente al abrir (el plan gratis tiene un tope de
+    // lecturas por día). Las semanas viejas se piden con historial() cuando alguien las escoge.
+    if (t === "movimiento") return q.where("creado", ">=", desdeEnVivo().toISOString()).orderBy("creado", "desc").limit(LIMITE.movimiento);
+    if (t === "kpi"){ const h = new Date(); return q.where("dia", ">=", diaLocal(new Date(h.getFullYear(), h.getMonth() - 1, 1))).limit(LIMITE.kpi); }
     if (t === "lote") return q.where("cantidad", ">", 0).limit(LIMITE.lote);
     return q.orderBy("creado", "desc").limit(LIMITE[t] || 300);
   }
@@ -284,7 +296,7 @@ window.Almacen = (() => {
     const k = idDe(t, f);
     memoria[t] = memoria[t] || {};
     memoria[t][k] = f; guardarLocal(t); avisar(t);
-    if (modo === "nube" && db) enCamino(db.collection(t).doc(k).set(f, {merge:true}));
+    if (modo === "nube" && db) enCamino(db.collection(t).doc(k).set(limpio(f), {merge:true}));
     return f;
   }
   async function parcha(t, id, cambio){
@@ -294,7 +306,7 @@ window.Almacen = (() => {
     if (t === "producto" && c.apodos) c.apodos = c.apodos.slice(0,3);
     memoria[t][id] = Object.assign({}, memoria[t][id], c);
     guardarLocal(t); avisar(t);
-    if (modo === "nube" && db) enCamino(db.collection(t).doc(id).update(c));
+    if (modo === "nube" && db) enCamino(db.collection(t).doc(id).update(limpio(c)));
   }
   async function borra(t, id){
     if (memoria[t]) delete memoria[t][id];
@@ -349,20 +361,28 @@ window.Almacen = (() => {
     if (hecho && lista("kpi").length) return 0;
     return recuentaKpi();
   }
-  /* Borra lo contado y lo vuelve a contar desde la bitácora que hay (esta semana). */
+  /* Vuelve a contar SOLO los días que tienen movimientos cargados; los demás días (meses pasados) no se
+     tocan. Escribe el total exacto de cada renglón, así se puede repetir sin que se dupliquen. */
   async function recuentaKpi(){
     const ok = await esperaNube(); if (!ok) return 0;
-    const escrituras = lista("kpi").map(k => ["kpi", k.id, null]); memoria.kpi = {};
-    const meta = { id: "kpi-arranque", hecho: ahora() }; memoria.meta = memoria.meta || {}; memoria.meta[meta.id] = meta; guardarLocal("meta"); escrituras.push(["meta", meta.id, meta]);
-    await manda(escrituras, []);
-    let n = 0; lista("movimiento").forEach(m => { if (queKpi(m)){ cuentaKpi(m, 1); n++; } });
+    const movs = lista("movimiento").filter(m => m.creado); const dias = new Set(movs.map(m => diaLocal(m.creado)));
+    if (movs.length >= 1200) dias.delete(Array.from(dias).sort()[0]);   // cargados hasta el tope: el día más viejo puede venir a medias
+    const total = {}; let n = 0; const t0 = ahora();
+    movs.forEach(m => { const que = queKpi(m), dia = diaLocal(m.creado); if (!que || !dias.has(dia)) return;
+      const k = { dia, que, modelo_id: m.modelo_id || "", modelo: m.nombre || "", color: m.color || "" }; k.id = ["k", dia, que, k.modelo_id, slug(k.color)].join("~");
+      (total[k.id] = total[k.id] || Object.assign(k, { cantidad: 0, creado: t0, actualizado: t0 })).cantidad += Math.abs(Number(m.delta || 0)); n++; });
+    const escrituras = []; memoria.kpi = memoria.kpi || {};
+    lista("kpi").forEach(k => { if (dias.has(k.dia) && !total[k.id]){ delete memoria.kpi[k.id]; escrituras.push(["kpi", k.id, null]); } });
+    Object.values(total).forEach(k => { memoria.kpi[k.id] = k; escrituras.push(["kpi", k.id, k]); });
+    const meta = { id: "kpi-arranque", hecho: t0 }; memoria.meta = memoria.meta || {}; memoria.meta[meta.id] = meta; guardarLocal("meta"); escrituras.push(["meta", meta.id, meta]);
     guardarLocal("kpi"); avisar("kpi");
+    await manda(escrituras, []);
     return n;
   }
   async function anota(mov){
     const f = Object.assign({ id: uuid(), creado: ahora(), delta:0, tipo:"ajuste" }, mov);
     movLocal(f);
-    if (modo === "nube" && db) enCamino(db.collection("movimiento").doc(f.id).set(f));
+    if (modo === "nube" && db) enCamino(db.collection("movimiento").doc(f.id).set(limpio(f)));
     return f;
   }
   function podar(){
@@ -389,8 +409,8 @@ window.Almacen = (() => {
   function mandaBatch(escrituras, movs){
     if (modo === "nube" && db){
       const b = db.batch();
-      escrituras.forEach(([t, id, doc]) => b.set(db.collection(t).doc(id), doc, {merge:true}));
-      movs.forEach(m => b.set(db.collection("movimiento").doc(m.id), m));
+      escrituras.forEach(([t, id, doc]) => b.set(db.collection(t).doc(id), limpio(doc), {merge:true}));
+      movs.forEach(m => b.set(db.collection("movimiento").doc(m.id), limpio(m)));
       enCamino(b.commit());
     }
   }
@@ -532,13 +552,11 @@ window.Almacen = (() => {
   function piezasPara(modelo_id, color, categoria, opc){
     // Como lego: sirven las piezas del modelo de CUALQUIER color. Se toman primero las del
     // mismo color, luego las que no tienen color, luego las demás (las que más haya).
-    // Cajones y parches también pueden venir del guacal (opc.guacal); las puertas no: ellas
-    // hacen el modelo. Con opc.color fijo solo se toman las de ese color.
+    // De qué otros modelos se pueden tomar (guacal, compartidos) lo dice Reglas.fuentesDe.
+    // Con opc.color fijo solo se toman las de ese color.
     opc = opc || {}; const Rg = window.Reglas;
-    const ids = [modelo_id]; if (opc.guacal && opc.guacal !== modelo_id && (Rg.PIEZAS[categoria] || {}).unidad !== "puertas") ids.push(opc.guacal);
-    // Modelos que comparten esta parte (ficha: "sus cajones/puertas también sirven para…"), después de los propios
-    const parte = Rg.parteDeCategoria(categoria); const mm = (memoria.modelo || {})[modelo_id];
-    if (mm && (parte === "cajones" || parte === "puertas")) Rg.compatibles(mm, parte, lista("modelo")).forEach(id => { if (!ids.includes(id)) ids.push(id); });
+    const mm = (memoria.modelo || {})[modelo_id];
+    const ids = mm ? Rg.fuentesDe(mm, Rg.parteDeCategoria(categoria), lista("modelo")) : [modelo_id];
     const peso = p => Rg.mismoColor(p.color, color) ? 0 : !p.color ? 1 : 2;
     return lista("pieza").filter(p => ids.includes(p.modelo_id) && p.categoria === categoria && Number(p.cantidad || 0) > 0 && (!opc.color || Rg.mismoColor(p.color, opc.color)))
       .sort((a, b) => peso(a) - peso(b) || ids.indexOf(a.modelo_id) - ids.indexOf(b.modelo_id) || Number(b.cantidad || 0) - Number(a.cantidad || 0));
@@ -589,7 +607,7 @@ window.Almacen = (() => {
         const toma = Math.min(resta, Number(p.cantidad || 0)); resta -= toma;
         const base = basePieza(p); base.minimo = Number(p.minimo || 0);
         escrituras.push(["pieza", p.id, incrementaLocal("pieza", base, -toma)]);
-        desglose.push({ de: Rg.PIEZAS[pt.cat].nombre + (p.color ? " · " + p.color : "") + (p.modelo_id !== (m ? m.id : o.modelo_id) ? " (del guacal)" : ""), pieza_id: p.id, cantidad: toma });
+        desglose.push({ de: Rg.PIEZAS[pt.cat].nombre + (p.color ? " · " + p.color : "") + (p.modelo_id !== (m ? m.id : o.modelo_id) ? (m && p.modelo_id === Rg.guacalDe(m) ? " (del guacal)" : " (de " + p.modelo + ")") : ""), pieza_id: p.id, cantidad: toma });
         if (!usados.some(c => Rg.mismoColor(c, p.color))) usados.push(p.color || "");
       });
       // Solo se anota el color de la parte cuando NO es el del mueble (así "Negro completo" no lleva nada)
@@ -705,7 +723,9 @@ window.Almacen = (() => {
     const mov = (memoria.movimiento || {})[mov_id]; if (!mov) throw new Error("Ese movimiento ya no está en la bitácora");
     if (mov.deshecho) throw new Error("Ese movimiento ya se deshizo");
     const escrituras = []; const tocadas = new Set();
-    const ajustaDoc = (t, base, delta) => { const doc = incrementaLocal(t, base, delta); escrituras.push([t, base.id, doc]); tocadas.add(t); };
+    // Primero solo se apunta qué hay que mover; no se toca nada hasta saber que TODO se puede.
+    const porHacer = [];
+    const ajustaDoc = (t, base, delta) => { porHacer.push([t, base, delta]); tocadas.add(t); };
     const baseDeMov = () => {
       if (mov.pieza_id){ const ex = (memoria.pieza || {})[mov.pieza_id]; if (ex) return ["pieza", Object.assign(basePieza(ex), { minimo: Number(ex.minimo || 0) })]; const b = basePieza({ modelo_id: mov.modelo_id, modelo: mov.nombre, color: mov.color || "", categoria: mov.categoria || mov.etapa_a }); b.id = mov.pieza_id; return ["pieza", b]; }
       if (mov.lote_id){ const ex = (memoria.lote || {})[mov.lote_id]; if (ex) return ["lote", baseLote(ex)]; if (mov.base) return ["lote", Object.assign({}, mov.base, { id: mov.lote_id })]; return null; }
@@ -749,7 +769,10 @@ window.Almacen = (() => {
       ajustaDoc("lote", baseLote(dest), -d); ajustaDoc("lote", baseLote(ori), d);
       (mov.desglose || []).forEach(x => { if (!x.pieza_id) return; const pz = (memoria.pieza || {})[x.pieza_id]; if (!pz) throw new Error("No encuentro la pieza " + (x.de || "")); ajustaDoc("pieza", Object.assign(basePieza(pz), { minimo: Number(pz.minimo || 0) }), Number(x.cantidad || 0)); });
     } else throw new Error("Ese tipo de movimiento no se deshace desde aquí");
-    try { cuentaKpi(mov, -1); } catch(e){}
+    porHacer.forEach(([t, base, delta]) => { const hay = Number(((memoria[t] || {})[base.id] || {}).cantidad || 0);
+      if (delta < 0 && hay + delta < 0) throw new Error("No se puede deshacer: de " + (base.modelo || mov.nombre) + (base.color ? " " + base.color : "") + " solo quedan " + hay + " y hay que quitar " + (-delta) + ". Ya se usaron: deshaz primero lo que se hizo después, o usa Corregir cantidad."); });
+    porHacer.forEach(([t, base, delta]) => escrituras.push([t, base.id, incrementaLocal(t, base, delta)]));
+    try { cuentaKpi(mov, -1); } catch(e){ console.warn("kpi", e); }
     mov.deshecho = true; mov.deshecho_por = persona; escrituras.push(["movimiento", mov.id, { deshecho: true, deshecho_por: persona }]);
     const nuevo = { id: uuid(), tipo: "deshecho", de_mov: mov.id, modelo_id: mov.modelo_id, nombre: mov.nombre, color: mov.color || "", etapa_a: mov.etapa_de || mov.etapa_a || mov.categoria, categoria: mov.categoria, delta: -d,
       persona, origen: origen || "", motivo: "deshizo: " + (mov.tipo === "traslado" ? "paso " + (mov.etapa_de || "") + " → " + (mov.etapa_a || "") : mov.tipo) + " de " + (mov.persona || "?") + (mov.motivo ? " (" + mov.motivo + ")" : ""), creado: ahora() };
@@ -909,8 +932,8 @@ window.Almacen = (() => {
     return n;
   }
 
-  /* ── Semana del taller: sábado → viernes. El domingo a las 12 de la noche (lunes 00:00)
-     se borra lo de la semana pasada: recados ya hechos y movimientos; lotes y piezas en 0. ── */
+  /* ── Semana del taller: sábado → viernes. Los movimientos y los recados ya hechos se guardan 3 meses
+     (DIAS_GUARDAR); los recados sin hacer no se borran nunca. ── */
   function inicioSemana(d){
     const x = new Date(d || Date.now()); x.setHours(0, 0, 0, 0);
     const dia = x.getDay(); // 0 dom … 6 sáb
@@ -918,22 +941,43 @@ window.Almacen = (() => {
     return x;
   }
   let limpiada = false;
+  /* Al abrir, cada aparato baja los movimientos de esta semana y la pasada. */
+  function desdeEnVivo(){ const x = inicioSemana(); x.setDate(x.getDate() - 7); return x; }
+  /* Una semana vieja se lee de la nube una sola vez, cuando alguien la escoge. */
+  const historias = {};
+  const finSemana = sab => { const x = new Date(sab); x.setDate(x.getDate() + 7); return x; };
+  const semanaEnVivo = sab => modo !== "nube" || (new Date(sab) >= desdeEnVivo() && lista("movimiento").length < 1200);
+  /* Movimientos de la semana que empieza en `sab` si ya están en el aparato; null = hay que pedirlos con historial(). */
+  function semana(sab){
+    const ini = new Date(sab).toISOString(), fin = finSemana(sab).toISOString();
+    if (semanaEnVivo(sab)) return lista("movimiento").filter(m => m.creado >= ini && m.creado < fin);
+    return historias[ini] || null;
+  }
+  async function historial(sab){
+    const ya = semana(sab); if (ya) return ya;
+    const ini = new Date(sab).toISOString();
+    const snap = await db.collection("movimiento").where("creado", ">=", ini).where("creado", "<", finSemana(sab).toISOString()).orderBy("creado", "desc").get({ source: "server" });
+    const r = []; snap.forEach(d => r.push(Object.assign({}, d.data(), { id: d.id })));
+    historias[ini] = r; return r;
+  }
   async function limpiaSemana(){
     if (limpiada) return 0; limpiada = true;
     // SOLO con la nube completa: antes se corría con la copia vieja del aparato y borraba en la
     // nube renglones que en realidad sí tenían piezas (por eso "desaparecían").
     const ok = await esperaNube(); if (!ok) return 0;
-    const sab = inicioSemana(); const lun = new Date(sab); lun.setDate(lun.getDate() + 2);
-    if (Date.now() < lun.getTime()) return 0;  // sábado y domingo: la semana pasada todavía se ve
-    const corte = sab.toISOString(), corteRec = lun.toISOString();
-    const escrituras = []; let n = 0;
-    lista("recado").filter(r => r.hecho && (r.hecho_en || r.creado) < corteRec).forEach(r => { delete memoria.recado[r.id]; escrituras.push(["recado", r.id, null]); n++; });
-    lista("movimiento").filter(m => (m.creado || "") < corte).forEach(m => { delete memoria.movimiento[m.id]; escrituras.push(["movimiento", m.id, null]); n++; });
-    // Lotes y piezas en cero ya NO se borran: no estorban y borrarlos era peligroso.
-    if (!n) return 0;
-    ["recado", "movimiento"].forEach(t => { guardarLocal(t); avisar(t); });
+    const corte = new Date(Date.now() - DIAS_GUARDAR * 864e5).toISOString();
+    const viejo = (t, x) => (x.creado || "") < corte && (t !== "recado" || (x.hecho && (x.hecho_en || x.creado) < corte));
+    const escrituras = [], tocadas = new Set();
+    for (const t of ["movimiento", "recado"]){
+      let l = lista(t);
+      // Lo viejo no está cargado en el aparato: se busca en la nube lo que ya pasó de 3 meses
+      if (modo === "nube" && db){ try { const snap = await db.collection(t).where("creado", "<", corte).limit(400).get({ source: "server" }); l = []; snap.forEach(d => l.push(Object.assign({}, d.data(), { id: d.id }))); } catch(e){ continue; } }
+      l.filter(x => viejo(t, x)).forEach(x => { if (memoria[t]) delete memoria[t][x.id]; escrituras.push([t, x.id, null]); tocadas.add(t); });
+    }
+    if (!escrituras.length) return 0;
+    tocadas.forEach(t => { guardarLocal(t); avisar(t); });
     await manda(escrituras, []);
-    return n;
+    return escrituras.length;
   }
   /* Muebles preparados COMPLETOS que llevan más de una semana sin que se les sume nada: salen del
      almacén solos (ya se entregaron). Queda en bitácora como "salida" y se puede Deshacer. */
@@ -991,8 +1035,8 @@ window.Almacen = (() => {
   async function manda(escrituras, movs){
     if (!(modo === "nube" && db)) return;
     const ops = [];
-    escrituras.forEach(([t, id, doc]) => ops.push(b => doc === null ? b.delete(db.collection(t).doc(id)) : b.set(db.collection(t).doc(id), doc, {merge:true})));
-    movs.forEach(m => ops.push(b => b.set(db.collection("movimiento").doc(m.id), m)));
+    escrituras.forEach(([t, id, doc]) => ops.push(b => doc === null ? b.delete(db.collection(t).doc(id)) : b.set(db.collection(t).doc(id), limpio(doc), {merge:true})));
+    movs.forEach(m => ops.push(b => b.set(db.collection("movimiento").doc(m.id), limpio(m))));
     for (let i = 0; i < ops.length; i += 400){
       const b = db.batch(); ops.slice(i, i + 400).forEach(f => f(b));
       await enCamino(b.commit());
@@ -1154,7 +1198,7 @@ window.Almacen = (() => {
     pon, parcha, borra, anota, ajusta,
     registra, traslada, ajustaLote, ajustaPieza, trasladaPieza, aCabina,
     cargaInicial, cargaMaterial, cargaPedidos, cargaHecha, preparaCarga, claveLote, clavePieza,
-    prepara, revisaPreparar, piezasPara, deshaz, alPlan, planListo, planCambia, planQuita, fusionaModelo, arreglaPedidos, inicioSemana, limpiaSemana,
+    prepara, revisaPreparar, piezasPara, deshaz, alPlan, planListo, planCambia, planQuita, fusionaModelo, arreglaPedidos, inicioSemana, limpiaSemana, semana, semanaEnVivo, historial,
     previaColores, simplificaColores, previaGuacales, aplicaGuacales, limpiaPreparados, esperaNube, kpiArranque, recuentaKpi, queKpi, cambiaColor, diaLocal,
     _olvida(t, id){ if (memoria[t]) delete memoria[t][id]; avisar(t); }   // solo para pruebas: simula que la nube ya no manda un renglón en cero
   };

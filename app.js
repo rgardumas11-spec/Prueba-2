@@ -746,21 +746,23 @@ function pideQuien(regla, texto, llave){
 function cierraHojaSin(){ E.resolverQuien = null; cierraHoja(); }
 
 /* ═══════════════ LISTOS PARA PREPARAR ═══════════════ */
-/* Piezas que alcanzan para un modelo: las suyas, cajones/parches del guacal, y puertas/cajones de los modelos compatibles */
+/* Piezas que alcanzan para un modelo: las suyas, las de su guacal y las de los modelos con los que comparte */
 function piezasParaListos(m){
-  const r = piezasDe(m.id); const gu = R.guacalDe(m);
-  if (gu && gu !== m.id){ const pg = piezasDe(gu); ["cajones_pintados", "parches_pintados"].forEach(c => { if (pg[c]) r[c] = (r[c] || 0) + pg[c]; }); }
-  R.compatibles(m, "cajones", E.modelos).forEach(id => { const pc = piezasDe(id); if (pc.cajones_pintados) r.cajones_pintados = (r.cajones_pintados || 0) + pc.cajones_pintados; });
-  R.compatibles(m, "puertas", E.modelos).forEach(id => { const pc = piezasDe(id); if (pc.puertas_pintadas) r.puertas_pintadas = (r.puertas_pintadas || 0) + pc.puertas_pintadas; });
+  const r = piezasDe(m.id);
+  [["puertas", "puertas_pintadas"], ["cajones", "cajones_pintados"], ["parches", "parches_pintados"]].forEach(([parte, cat]) => R.fuentesDe(m, parte, E.modelos).slice(1).forEach(id => { const n = piezasDe(id)[cat]; if (n) r[cat] = (r[cat] || 0) + n; }));
   return r;
+}
+/* Quién puede usar las piezas de cada modelo; se calcula una vez por catálogo cargado */
+let usos = { de: null, m: {} };
+function quienUsa(m, parte){
+  if (usos.de !== E.modelos) usos = { de: E.modelos, m: {} };
+  const k = m.id + "|" + parte; return usos.m[k] = usos.m[k] || R.quienUsa(m, parte, E.modelos);
 }
 /* Para qué otros modelos sirven estas piezas (guacal → sus variantes; compatibles de ficha), con los juegos que alcanzan */
 function sirvenPara(p, m){
   if (!m || R.esExtra(m)) return []; const cat = p.categoria; const parte = R.parteDeCategoria(cat); if (!parte) return [];
-  const n = vivoPieza(p); const ids = [];
-  if (R.esGuacal(m) && parte !== "puertas") modelosActivos().filter(v => v.guacal === m.id).forEach(v => ids.push(v.id));
-  if (parte !== "parches") R.compatibles(m, parte, E.modelos).forEach(id => { if (!ids.includes(id)) ids.push(id); });
-  return ids.map(id => modeloDe(id)).filter(v => v && v.activo !== false).map(v => { const por = R.piezasPorMueble(v, cat); return { modelo: v, por, juegos: por > 0 ? Math.floor(n / por) : null }; })
+  const n = vivoPieza(p);
+  return quienUsa(m, parte).map(v => { const por = R.piezasPorMueble(v, cat); return { modelo: v, por, juegos: por > 0 ? Math.floor(n / por) : null }; })
     .sort((a, b) => (b.juegos || 0) - (a.juegos || 0) || (sinAcento(a.modelo.nombre) < sinAcento(b.modelo.nombre) ? -1 : 1));
 }
 const textoSirven = (lista, max) => lista.slice(0, max || lista.length).map(x => (x.juegos == null ? "? " : x.juegos + " ") + (x.juegos === 1 ? "juego " : "juegos ") + x.modelo.nombre).join(" · ") + (max && lista.length > max ? " · y " + (lista.length - max) + " más" : "");
@@ -1370,17 +1372,25 @@ function pintaRecados(){
   const nuevos = l.filter(r => !r.hecho && !(r.vistos || {})[E.yo]).length;
   $("#globoRec").hidden = !nuevos; $("#globoRec").textContent = nuevos;
   $("#nRec").hidden = !pend; $("#nRec").textContent = pend;
-  if (!l.length){ caja.innerHTML = '<div class="vacio"><b>No hay recados</b><p>Escribe uno arriba y todos lo ven. Lo que ya quedó hecho se borra solo el domingo a las 12 de la noche.</p></div>'; return; }
+  if (!l.length){ caja.innerHTML = '<div class="vacio"><b>No hay recados</b><p>Escribe uno arriba y todos lo ven. Lo que ya quedó hecho se guarda 3 meses.</p></div>'; return; }
+  // Los hechos de semanas pasadas se guardan aparte, plegados, para que arriba quede lo que importa hoy
+  const estaSem = Almacen.inicioSemana().toISOString();
+  const esViejo = r => r.hecho && Almacen.inicioSemana(r.creado).toISOString() < estaSem;
+  const pinta = lista => {
   const semanas = {};
-  l.forEach(r => { const sab = Almacen.inicioSemana(r.creado); const k = sab.toISOString(); (semanas[k] = semanas[k] || { sab, rs: [] }).rs.push(r); });
-  caja.innerHTML = Object.keys(semanas).sort().reverse().map(k => '<div class="dia semana">' + esc(textoSemana(semanas[k].sab)) + '</div>' + semanas[k].rs.map(r => {
+  lista.forEach(r => { const sab = Almacen.inicioSemana(r.creado); const k = sab.toISOString(); (semanas[k] = semanas[k] || { sab, rs: [] }).rs.push(r); });
+  return Object.keys(semanas).sort().reverse().map(k => '<div class="dia semana">' + esc(textoSemana(semanas[k].sab)) + '</div>' + semanas[k].rs.map(r => {
     const vistos = Object.keys(r.vistos || {}).filter(v => v !== r.de);
     const auto = r.tipo === "maquilado" || r.tipo === "armado";
     return '<article class="tarjeta' + (r.hecho ? " lista" : r.urgente ? " urge" : "") + '"><div class="enc"><span class="av">' + esc(iniciales(auto && r.persona ? r.persona : r.de)) + '</span><b>' + esc(auto && r.persona ? r.persona : (r.de || "Alguien")) + '</b>' + (auto ? '<span class="sello amb">' + r.tipo + '</span>' : "") + '<span class="hora">' + esc(cuando(r.actualizado || r.creado)) + '</span></div>' +
-      '<div class="cuerpo">' + esc(r.texto) + '</div>' + (Array.isArray(r.lineas) ? ticketRecado(r) : "") + '<div class="pie"><span class="visto">' + (r.hecho ? "Hecho " + esc(cuando(r.hecho_en || r.creado)) + " · se borra el domingo en la noche" : vistos.length ? "Visto: " + esc(vistos.join(", ")) : "Nadie lo ha visto") + '</span>' +
+      '<div class="cuerpo">' + esc(r.texto) + '</div>' + (Array.isArray(r.lineas) ? ticketRecado(r) : "") + '<div class="pie"><span class="visto">' + (r.hecho ? "Hecho " + esc(cuando(r.hecho_en || r.creado)) + "" : vistos.length ? "Visto: " + esc(vistos.join(", ")) : "Nadie lo ha visto") + '</span>' +
       (r.hecho ? '<button class="btn fantasma" data-reabre="' + r.id + '">Reabrir</button>' : '<button class="btn" data-hecho="' + r.id + '">✓ Ya quedó</button>') +
       '<button class="btn fantasma" data-borra="' + r.id + '">Borrar</button></div></article>';
   }).join("")).join("");
+  };
+  const viejos = l.filter(esViejo);
+  caja.innerHTML = pinta(l.filter(r => !esViejo(r))) + (viejos.length ? '<details class="plegable" id="recAnteriores"' + (E.recAnteriores ? " open" : "") + '><summary>Anteriores, ya hechos <span class="n">' + viejos.length + '</span></summary>' + pinta(viejos) + '</details>' : "");
+  const ant = $("#recAnteriores"); if (ant) ant.ontoggle = () => { E.recAnteriores = ant.open; };
   caja.querySelectorAll("[data-hecho]").forEach(b => b.onclick = () => { if (exigeYo()) Almacen.parcha("recado", b.dataset.hecho, {hecho:true, hecho_en: new Date().toISOString(), hecho_por: E.yo}); });
   caja.querySelectorAll("[data-reabre]").forEach(b => b.onclick = () => Almacen.parcha("recado", b.dataset.reabre, {hecho:false, hecho_en: null}));
   caja.querySelectorAll("[data-borra]").forEach(b => b.onclick = () => { if (confirm("¿Borrar este recado para todos?")) Almacen.borra("recado", b.dataset.borra); });
@@ -1441,9 +1451,34 @@ function enlazaDeshacer(caja){
     try { await Almacen.deshaz(m.id, E.yo, origen()); grita("Deshecho: todo quedó como estaba"); pintaTodo(); } catch(err){ grita(err.message); }
   });
 }
+/* ── Semanas guardadas (3 meses): "" = lo reciente (esta y la pasada); "0" esta, "1" la pasada, "2"… ── */
+const sabadoDe = i => { const x = Almacen.inicioSemana(); x.setDate(x.getDate() - 7 * Number(i)); return x; };
+function opcionesSemana(sel, conReciente){
+  const f = d => d.toLocaleDateString("es-MX", { day: "numeric", month: "short" });
+  return (conReciente ? '<option value="">Lo más reciente</option>' : "") + Array.from({ length: 14 }, (_, i) => { const a = sabadoDe(i), b = new Date(a); b.setDate(b.getDate() + 6);
+    return '<option value="' + i + '"' + (String(sel) === String(i) ? " selected" : "") + '>' + (i === 0 ? "Esta semana · " : i === 1 ? "Semana pasada · " : "") + esc(f(a) + " al " + f(b)) + '</option>'; }).join("");
+}
+/* Movimientos de esa semana, o null mientras llegan de la nube (al llegar llama a `luego`) */
+const errorSemana = {};
+function movsSemana(i, luego){
+  const ms = Almacen.semana(sabadoDe(i)); if (ms) return ms;
+  if (!errorSemana[i]) Almacen.historial(sabadoDe(i)).then(luego).catch(e => { console.warn("historial", e); errorSemana[i] = true; luego(); });
+  return null;
+}
+function esperaSemana(i, reintenta){
+  if (!errorSemana[i]) return '<div class="vacio"><b>Buscando esa semana…</b></div>';
+  setTimeout(() => { const b = $("#semReintenta"); if (b) b.onclick = () => { delete errorSemana[i]; reintenta(); }; }, 0);
+  return '<div class="vacio"><b>No se pudo traer esa semana</b><p>Hace falta internet para ver semanas pasadas.</p><button class="btn" id="semReintenta">Intentar otra vez</button></div>';
+}
+const SIN_SEMANA = '<div class="vacio"><b>No hay movimientos guardados de esa semana</b><p>La bitácora guarda 3 meses a partir de la versión 3.8. Lo anterior se borraba cada semana y ya no está.</p></div>';
 function pintaBitacora(){
-  const caja = $("#listaBitacora");
-  let ms = E.movimientos.slice();
+  const caja = $("#listaBitacora"); const sem = E.semanaBit || "";
+  const sel = $("#semanaBit"); if (document.activeElement !== sel) sel.innerHTML = opcionesSemana(sem, true);
+  sel.onchange = () => { E.semanaBit = sel.value; sel.blur(); pintaBitacora(); };
+  let ms = sem === "" ? E.movimientos.slice() : movsSemana(sem, () => { if (E.vista === "bitacora") pintaBitacora(); });
+  if (!ms){ caja.innerHTML = esperaSemana(sem, pintaBitacora); return; }
+  if (sem !== "" && !ms.length){ caja.innerHTML = SIN_SEMANA; return; }
+  const viva = sem === "" || Almacen.semanaEnVivo(sabadoDe(sem));   // una semana vieja solo se consulta: el inventario ya cambió
   if (q("bitacora")) ms = Busca.busca(q("bitacora"), ms, m => [m.nombre, m.color, m.persona, m.hecho_por, m.motivo, (R.ETAPAS[m.etapa_a] || R.PIEZAS[m.etapa_a || m.categoria] || {}).nombre].filter(Boolean).join(" "));
   const dias = {};
   ms.forEach(m => { const d = m.creado ? Almacen.diaLocal(m.creado) : ""; (dias[d] = dias[d] || []).push(m); });
@@ -1451,7 +1486,7 @@ function pintaBitacora(){
   if (!ord.length){ caja.innerHTML = q("bitacora") ? sinHallar("bitacora", "eso en la bitácora") : '<div class="vacio"><b>Todavía no hay movimientos</b><p>Cada registro, paso de etapa o corrección queda aquí con fecha, hora, quién lo capturó y quién hizo el trabajo.</p></div>'; return; }
   caja.innerHTML = ord.map(d => '<div class="dia">' + esc(fechaLarga(d)) + '</div>' + dias[d].sort((a,b) => a.creado < b.creado ? 1 : -1).map(m => {
     const x = descMov(m);
-    return '<div class="linea' + (m.deshecho ? " deshecha" : "") + '"><span class="reloj">' + esc(reloj(m.creado)) + '</span><span class="delta ' + (m.delta > 0 ? "mas" : m.delta < 0 ? "menos" : "") + '">' + (m.tipo === "traslado" ? "→" + m.delta : m.delta > 0 ? "+" + m.delta : (m.delta || "·")) + '</span><span class="det"><b>' + x.titulo + '</b><small>' + x.sub + ' · capturó ' + esc(m.persona || "?") + (m.origen ? " · " + esc(m.origen) : "") + '</small></span>' + botonDeshacer(m) + '</div>';
+    return '<div class="linea' + (m.deshecho ? " deshecha" : "") + '"><span class="reloj">' + esc(reloj(m.creado)) + '</span><span class="delta ' + (m.delta > 0 ? "mas" : m.delta < 0 ? "menos" : "") + '">' + (m.tipo === "traslado" ? "→" + m.delta : m.delta > 0 ? "+" + m.delta : (m.delta || "·")) + '</span><span class="det"><b>' + x.titulo + '</b><small>' + x.sub + ' · capturó ' + esc(m.persona || "?") + (m.origen ? " · " + esc(m.origen) : "") + '</small></span>' + (viva || m.deshecho ? botonDeshacer(m) : "") + '</div>';
   }).join("")).join("");
   enlazaDeshacer(caja);
 }
@@ -1678,8 +1713,7 @@ function reportePedidos(){
             l => (l.color || "sin color") + (k === "preparado" && R.textoColores(l) ? " · " + R.textoColores(l) : "") + (guacal && l.modelo_id === guacal.id ? " (guacal)" : ""),
             l => k === "preparado" ? R.coincideCombo(x.color, l) : R.mismoColor(l.color, d.mueble));
           const t = cs.reduce((s,c) => s + c.n, 0); return t + " " + nombre + (t ? " (" + cs.map(c => marca(c) + c.n + " " + c.c).join(", ") + ")" : ""); };
-        const compatDe = parte => (parte === "puertas" || parte === "cajones") ? R.compatibles(m, parte, E.modelos) : [];
-        const pz = (ks, nombre, por, parte) => { const cp = compatDe(parte); const cs = porColor(E.piezas.filter(q => ks.includes(q.categoria) && ((parte === "puertas" ? q.modelo_id === m.id : deModelo(q)) || cp.includes(q.modelo_id))), vivoPieza, q => (q.color || "sin color") + (guacal && q.modelo_id === guacal.id ? " (guacal)" : cp.includes(q.modelo_id) ? " (de " + (modeloDe(q.modelo_id) || {}).nombre + ")" : ""), q => R.mismoColor(q.color, d[parte])); const t = cs.reduce((s,c) => s + c.n, 0);
+        const pz = (ks, nombre, por, parte) => { const cp = R.fuentesDe(m, parte, E.modelos); const cs = porColor(E.piezas.filter(q => ks.includes(q.categoria) && cp.includes(q.modelo_id)), vivoPieza, q => (q.color || "sin color") + (guacal && q.modelo_id === guacal.id ? " (guacal)" : q.modelo_id !== m.id ? " (de " + (modeloDe(q.modelo_id) || {}).nombre + ")" : ""), q => R.mismoColor(q.color, d[parte])); const t = cs.reduce((s,c) => s + c.n, 0);
           const eq = n => por == null ? "" : por === 0 ? "" : " para " + Math.floor(n / por);
           if (por === 0) return nombre + ": no lleva"; if (!t) return nombre + " para 0";
           return nombre + " para " + (por ? Math.floor(t / por) : "?") + " (" + cs.map(c => marca(c) + c.n + " " + c.c + eq(c.n)).join(", ") + ")" + (por == null ? " · sin ficha" : ""); };
@@ -1696,21 +1730,15 @@ function reportePedidos(){
   });
   return { titulo: "Pedidos: qué falta y qué hay", columnas: ["Falta", "Hay en el taller"], grupos, numericas: 0 };
 }
-function reporteMovimientos(){
-  const sab = Almacen.inicioSemana(); const lun = new Date(sab); lun.setDate(lun.getDate() + 2);
-  const semanas = [{ sab, titulo: "Esta semana" }];
-  if (Date.now() < lun.getTime()){ const ant = new Date(sab); ant.setDate(ant.getDate() - 7); semanas.push({ sab: ant, titulo: "Semana pasada (se borra el domingo en la noche)" }); }
-  const grupos = [];
-  semanas.forEach(w => {
-    const ini = w.sab.toISOString(); const fin = new Date(w.sab); fin.setDate(fin.getDate() + 7); const finIso = fin.toISOString();
-    const ms = E.movimientos.filter(m => m.creado >= ini && m.creado < finIso && m.tipo !== "catalogo");
-    const dias = {}; ms.forEach(m => { const d = Almacen.diaLocal(m.creado); (dias[d] = dias[d] || []).push(m); });
-    Object.keys(dias).sort().forEach(d => {
-      const filas = dias[d].sort((a, b) => a.creado < b.creado ? -1 : 1).map(m => { const x = descMov(m); return [reloj(m.creado), (m.tipo === "traslado" ? "→" : m.delta > 0 ? "+" : "") + (m.delta || "·"), x.titulo.replace(/<[^>]+>/g, ""), x.sub.replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " "), (m.persona || "?") + (m.origen ? " · " + m.origen : "")]; });
-      grupos.push({ zona: textoSemana(w.sab), titulo: fechaLarga(d), total: filas.length, filas });
-    });
+function reporteMovimientos(i, movs){
+  const sab = sabadoDe(i || 0); const grupos = [];
+  const dias = {}; movs.filter(m => m.tipo !== "catalogo").forEach(m => { const d = Almacen.diaLocal(m.creado); (dias[d] = dias[d] || []).push(m); });
+  // Primero lo más reciente: el último día arriba, y dentro del día la última hora arriba
+  Object.keys(dias).sort().reverse().forEach(d => {
+    const filas = dias[d].sort((a, b) => a.creado < b.creado ? 1 : -1).map(m => { const x = descMov(m); return [reloj(m.creado), (m.tipo === "traslado" ? "→" : m.delta > 0 ? "+" : "") + (m.delta || "·"), x.titulo.replace(/<[^>]+>/g, ""), x.sub.replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " "), (m.persona || "?") + (m.origen ? " · " + m.origen : "")]; });
+    grupos.push({ zona: textoSemana(sab), titulo: fechaLarga(d), total: filas.length, filas });
   });
-  return { titulo: "Movimientos de la semana", columnas: ["Hora", "Cant.", "Qué", "Detalle", "Capturó"], grupos, numericas: 0, conZonas: true, archivo: "movimientos-semana-" + sab.toISOString().slice(0, 10) };
+  return { titulo: "Movimientos de la semana", columnas: ["Hora", "Cant.", "Qué", "Detalle", "Capturó"], grupos, numericas: 0, conZonas: true, archivo: "movimientos-semana-" + Almacen.diaLocal(sab) };
 }
 function pintaReportes(){
   $("#listaReportes").innerHTML =
@@ -1718,14 +1746,22 @@ function pintaReportes(){
       ["Zona de muebles", "Zona de piezas"].map(z => '<optgroup label="' + z + '">' + SECCIONES_REP().filter(s => s.zona === z).map(s => '<option value="' + s.k + '">' + esc(s.nombre) + '</option>').join("") + '</optgroup>').join("") + '</select></div></div>' +
     '<div class="ajuste"><h4>Pintura y material</h4><p>Cubetas, tambos en el almacén y tambos abiertos en cabina.</p><div class="acciones"><button class="btn vino" data-rep="pintura">Ver</button></div></div>' +
     '<div class="ajuste"><h4>Pedidos</h4><p>Por cliente: lo que falta por entregar y qué hay en el taller para cubrirlo.</p><div class="acciones"><button class="btn vino" data-rep="pedidos">Ver</button></div></div>' +
-    '<div class="ajuste"><h4>Movimientos de la semana</h4><p>Todo lo que se hizo de sábado a viernes, día por día. Bájalo en PDF antes del domingo en la noche: ese día se borra de la nube para no ocupar espacio.</p><div class="acciones"><button class="btn vino" data-rep="semana">Ver</button></div></div>';
+    '<div class="ajuste"><h4>Movimientos de la semana</h4><p>Todo lo que se hizo de sábado a viernes, día por día, de lo más reciente a lo más viejo. Se guardan 3 meses: escoge la semana que quieras ver, imprimir o bajar en PDF.</p><div class="acciones"><button class="btn vino" data-rep="semana">Ver</button></div></div>';
   $("#listaReportes").querySelectorAll("[data-rep]").forEach(b => b.onclick = () => abreReporte(b.dataset.rep));
   $("#repSeccion").onchange = e => { if (e.target.value) abreReporte("muebles", e.target.value); };
 }
 const esNum = (r, i) => r.numCols ? r.numCols.includes(i) : i >= r.columnas.length - r.numericas;
 function abreReporte(cual, seccion){
   E.reporteAbierto = { cual, seccion };
-  const r = cual === "muebles" ? reporteMuebles(seccion) : cual === "pintura" ? reportePintura() : cual === "semana" ? reporteMovimientos() : cual === "kpi" ? reporteKpi(seccion) : reportePedidos();
+  const sem = cual === "semana" ? (seccion || "0") : null;
+  const selSem = sem === null ? "" : '<select class="btn sel-semana" id="repSemana" aria-label="Semana">' + opcionesSemana(sem) + '</select>';
+  const enlazaSem = () => { const x = $("#repSemana"); if (x) x.onchange = () => abreReporte("semana", x.value); $("#repVolver").onclick = () => { E.reporteAbierto = null; pintaReportes(); }; };
+  const movs = sem === null ? null : movsSemana(sem, () => { const a = E.reporteAbierto; if (E.vista === "reportes" && a && a.cual === "semana" && (a.seccion || "0") === sem) abreReporte("semana", sem); });
+  if (sem !== null && (!movs || !movs.length)){
+    $("#listaReportes").innerHTML = '<div class="rep-cab"><button class="btn" id="repVolver">← Reportes</button>' + selSem + '</div>' + (movs ? SIN_SEMANA : esperaSemana(sem, () => abreReporte("semana", sem)));
+    enlazaSem(); return;
+  }
+  const r = cual === "muebles" ? reporteMuebles(seccion) : cual === "pintura" ? reportePintura() : cual === "semana" ? reporteMovimientos(sem, movs) : cual === "kpi" ? reporteKpi(seccion) : reportePedidos();
   if (cual === "muebles") r.numCols = [2];
   if (cual === "semana") r.numCols = [];
   const conAccion = false;
@@ -1733,9 +1769,9 @@ function abreReporte(cual, seccion){
     filas.map((f, j) => '<tr>' + f.map((v, i) => '<td' + (esNum(r, i) ? ' class="n"' : "") + '>' + esc(v) + '</td>').join("") + (conAccion ? '<td class="acc">' + (refs && refs[j] && refs[j].a ? '<button class="btn chico" data-desc="' + esc(refs[j].tipo + "|" + refs[j].id) + '">Descontar</button>' : "") + '</td>' : "") + '</tr>').join("") + '</tbody></table>' : '<p class="rep-nada">Nada en esta sección.</p>';
   let zona = "";
   const cuerpo = r.grupos ? (r.grupos.length ? r.grupos.map(g => { const z = r.conZonas && g.zona && g.zona !== zona ? '<h3 class="rep-zona">' + esc(zona = g.zona) + '</h3>' : ""; return z + '<h4 class="rep-g">' + esc(g.titulo) + (g.total != null ? ' <span>· ' + g.total + '</span>' : "") + '</h4>' + tabla(g.filas, g.refs); }).join("") : '<div class="vacio"><b>Nada que reportar</b></div>') : (r.filas.length ? tabla(r.filas) : '<div class="vacio"><b>Nada que reportar</b></div>');
-  $("#listaReportes").innerHTML = '<div class="rep-cab"><button class="btn" id="repVolver">← Reportes</button><div class="der">' + (esEscritorio() ? '<button class="btn vino" id="repImprimir">Imprimir</button>' : '<button class="btn vino" id="repPdf">Descargar PDF</button>') + '</div></div>' +
+  $("#listaReportes").innerHTML = '<div class="rep-cab"><button class="btn" id="repVolver">← Reportes</button>' + selSem + '<div class="der">' + (esEscritorio() ? '<button class="btn vino" id="repImprimir">Imprimir</button>' : '<button class="btn vino" id="repPdf">Descargar PDF</button>') + '</div></div>' +
     '<div class="rep-hoja" id="repHoja"><h1>' + esc(r.titulo) + '</h1><p class="rep-fecha">' + esc((window.CONFIG || {}).TALLER || "") + ' · ' + esc(fechaHoy()) + '</p>' + cuerpo + '</div>';
-  $("#repVolver").onclick = () => { E.reporteAbierto = null; pintaReportes(); };
+  enlazaSem();
   const bi = $("#repImprimir"); if (bi) bi.onclick = () => { $("#impresion").innerHTML = $("#repHoja").innerHTML; $("#impresion").hidden = false; window.print(); setTimeout(() => { $("#impresion").hidden = true; }, 500); };
   const bp = $("#repPdf"); if (bp) bp.onclick = () => descargaPdf(r);
 }
@@ -1786,13 +1822,19 @@ function hojaColgar(p){
   const comp = R.componentes(m).find(c => c.k === k);
   if (!comp) return grita("Según la ficha, " + m.nombre + " no lleva " + k);
   const gu = R.guacalDe(m); const guacal = gu !== m.id ? modeloDe(gu) : null;
-  const compat = k === "parches" ? [] : R.compatibles(m, k, E.modelos);     // modelos que usan estas mismas puertas/cajones
-  const grupos = masRecientePrimero(gruposMueble("pintado").concat(gruposMueble("mdf_pintado")).filter(g => g.modelo_id === m.id || (guacal && g.modelo_id === guacal.id) || compat.includes(g.modelo_id))
-    .concat(gruposMueble("preparado").filter(g => (g.modelo_id === m.id || compat.includes(g.modelo_id)) && !(g.partes || {})[k])));
-  if (!grupos.length) return grita("No hay muebles pintados de " + m.nombre + (guacal ? " ni de su guacal (" + guacal.nombre + ")" : "") + (compat.length ? " ni de los modelos compatibles" : "") + " para ponerles " + k + ". Primero pasa el mueble a pintado." + (!guacal && R.esGuacal(m) === false ? " Si este modelo se arma sobre un guacal compartido, ponlo en su ficha." : ""));
+  const otros = quienUsa(m, k);     // otros modelos que usan estas mismas puertas/cajones
+  const pintados = gruposMueble("pintado").concat(gruposMueble("mdf_pintado")), prep = gruposMueble("preparado").filter(g => !(g.partes || {})[k]);
+  const grupos = pintados.filter(g => g.modelo_id === m.id || (guacal && g.modelo_id === guacal.id)).map(g => ({ g, m, chip: g.modelo_id === m.id ? "" : "guacal" }))
+    .concat(prep.filter(g => g.modelo_id === m.id).map(g => ({ g, m, chip: "" })));
+  otros.forEach(v => {
+    if (v.guacal !== m.id) pintados.filter(g => g.modelo_id === v.id || g.modelo_id === R.guacalDe(v)).forEach(g => grupos.push({ g, m: v, chip: g.modelo_id === v.id ? "compatible" : "para armar " + v.nombre }));
+    prep.filter(g => g.modelo_id === v.id).forEach(g => grupos.push({ g, m: v, chip: "compatible" }));
+  });
+  grupos.sort((a, b) => (a.g.reciente || "") < (b.g.reciente || "") ? 1 : (a.g.reciente || "") > (b.g.reciente || "") ? -1 : 0);
+  if (!grupos.length) return grita("No hay muebles pintados de " + m.nombre + (guacal ? " ni de su guacal (" + guacal.nombre + ")" : "") + (otros.length ? " ni de los modelos que comparten " + k : "") + " para ponerles " + k + ". Primero pasa el mueble a pintado." + (!guacal && R.esGuacal(m) === false ? " Si este modelo se arma sobre un guacal compartido, ponlo en su ficha." : ""));
   abreHoja('<h3>' + (k === "puertas" ? "Colgar puertas" : "Poner " + k) + '</h3><p class="guia"><b>' + esc(p.modelo) + '</b> · ' + esc(nombreColor(p.color)) + ' · hay <b>' + vivoPieza(p) + '</b> ' + esc(R.PIEZAS[p.categoria].unidad) + ' (' + esc(R.textoEquivalencia(vivoPieza(p), p.categoria, m).replace(/^[^=]*= /, "")) + '). ¿A qué muebles se les ponen? No importa el color del mueble.</p>' +
-    '<div class="sugerencias">' + grupos.map((g, i) => '<button data-g="' + i + '">' + esc(g.modelo) + (guacal && g.modelo_id === guacal.id ? ' <span class="chip">guacal</span>' : compat.includes(g.modelo_id) ? ' <span class="chip">compatible</span>' : "") + ' · ' + esc(nombreColor(g.color)) + ' · ' + esc(R.ETAPAS[g.etapa].nombre) + (g.etapa === "preparado" ? " (con " + esc(R.partesTexto(m, g) || "nada") + ")" : "") + '<small>' + g.total + ' disponibles · ' + esc(g.lotes.map(l => R.firmaDe(l) + " " + l.cantidad).join(" · ")) + '</small></button>').join("") + '</div>',
-    h => h.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { const g = grupos[Number(b.dataset.g)]; hojaPreparar(g, { modelo: compat.includes(g.modelo_id) ? modeloDe(g.modelo_id) : m, pref: k }); }));
+    '<div class="sugerencias">' + grupos.map(({ g, m: v, chip }, i) => '<button data-g="' + i + '">' + esc(g.modelo) + (chip ? ' <span class="chip">' + esc(chip) + '</span>' : "") + ' · ' + esc(nombreColor(g.color)) + ' · ' + esc(R.ETAPAS[g.etapa].nombre) + (g.etapa === "preparado" ? " (con " + esc(R.partesTexto(v, g) || "nada") + ")" : "") + '<small>' + g.total + ' disponibles · ' + esc(g.lotes.map(l => R.firmaDe(l) + " " + l.cantidad).join(" · ")) + '</small></button>').join("") + '</div>',
+    h => h.querySelectorAll("[data-g]").forEach(b => b.onclick = () => { const x = grupos[Number(b.dataset.g)]; hojaPreparar(x.g, { modelo: x.m, pref: k }); }));
 }
 /* Renglones de pedidos que todavía faltan (no surtidos), con su modelo del catálogo */
 function pendientesPedido(filtro){
@@ -1909,7 +1951,7 @@ function hojaPreparar(g, opc){
           else if (!(alcanza && !sinFicha)) marcadas[c.k] = false;
           const puede = !sinFicha && (alcanza || !c.cat);
           return '<label class="lote comp' + (marcadas[c.k] ? " on" : "") + (puede ? "" : " no") + '"><input type="checkbox" data-k="' + c.k + '"' + (marcadas[c.k] ? " checked" : "") + (puede ? "" : " disabled") + '><div class="quien">' + esc(c.nombre) +
-            '<small>' + (c.cat ? (sinFicha ? "la ficha no dice cuántos lleva" : "necesita " + (c.por * n) + " · hay " + (pt ? pt.hay : 0) + (pt && pt.fuentes.length ? " (" + pt.fuentes.map(f => f.cantidad + " " + nombreColor(f.color) + (f.modelo_id !== m.id ? " del guacal" : "")).join(", ") + ")" : "")) : "no se descuenta nada, solo se marca") + '</small>' +
+            '<small>' + (c.cat ? (sinFicha ? "la ficha no dice cuántos lleva" : "necesita " + (c.por * n) + " · hay " + (pt ? pt.hay : 0) + (pt && pt.fuentes.length ? " (" + pt.fuentes.map(f => f.cantidad + " " + nombreColor(f.color) + (f.modelo_id === m.id ? "" : f.modelo_id === R.guacalDe(m) ? " del guacal" : " de " + f.modelo)).join(", ") + ")" : "")) : "no se descuenta nada, solo se marca") + '</small>' +
             (c.cat && !sinFicha ? selectColor(c) : "") + '</div>' +
             '<div class="disp">' + (c.cat ? (sinFicha ? "" : (alcanza ? '<b>−' + (c.por * n) + '</b>' : '<span style="color:var(--rojo)">faltan ' + (c.por * n - (pt ? pt.hay : 0)) + (colores[c.k] ? " en " + esc(colores[c.k]) : "") + '</span>')) : "") + '</div></label>';
         }).join("");
@@ -1985,7 +2027,7 @@ function pintaKpi(){
   const l = kpiEn(rg.de, rg.a); const tot = sumaKpi(l);
   $("#resumenKpi").textContent = rg.titulo;
   const aviso = Almacen.sinPermiso.includes("kpi") ? '<div class="aviso"><b>Falta una regla en Firebase</b><p>Los KPI no se pueden compartir todavía. En Firestore → Rules agrega: <code>match /kpi/{id} { allow read, write: if delTaller(); }</code> y publica.</p></div>' : "";
-  const tabs = '<div class="cats" style="margin-bottom:12px">' + [["semana", "Esta semana"], ["mes", "Este mes"], ["pasado", "Mes pasado"]].map(([k, n]) => '<button class="cat' + (cual === k ? " on" : "") + '" data-rango="' + k + '">' + n + '</button>').join("") + '<button class="btn" id="kpiPdf" style="margin-left:auto">Ver como reporte / PDF</button><button class="btn fantasma" id="kpiRecuenta" title="Borra lo contado y lo vuelve a contar con la bitácora de esta semana">Recontar</button></div>';
+  const tabs = '<div class="cats" style="margin-bottom:12px">' + [["semana", "Esta semana"], ["mes", "Este mes"], ["pasado", "Mes pasado"]].map(([k, n]) => '<button class="cat' + (cual === k ? " on" : "") + '" data-rango="' + k + '">' + n + '</button>').join("") + '<button class="btn" id="kpiPdf" style="margin-left:auto">Ver como reporte / PDF</button><button class="btn fantasma" id="kpiRecuenta" title="Vuelve a contar los días recientes con la bitácora; los meses pasados no se tocan">Recontar</button></div>';
   const tarjetas = '<div class="kpi-grid">' + KPI_QUE.map(q => { const j = q.cat ? juegosKpi(l, q) : null;
     return '<div class="kpi-card"><b>' + tot[q.k] + '</b><span>' + esc(q.nombre) + '</span><small>' + (j ? (j.juegos ? "≈ " + plural(j.juegos, "juego", "juegos") : "") + (j.sinFicha ? " · hay modelos sin ficha" : "") : esc(q.unidad)) + '</small></div>'; }).join("") + '</div>';
   const top = (titulo, lista, unidad) => '<div class="ajuste"><h4>' + titulo + '</h4>' + (lista.length ? '<ol class="kpi-top">' + lista.map(x => '<li><b>' + esc(x.k) + '</b><span>' + x.n + ' ' + unidad + '</span></li>').join("") + '</ol>' : '<p>Todavía nada en este periodo.</p>') + '</div>';
@@ -2003,7 +2045,7 @@ function pintaKpi(){
   caja.innerHTML = aviso + tabs + tarjetas + mas + tabla + '<p class="guia">Se cuenta solo: cada paso que se registra (pintar, embisagrar, preparar…) suma aquí al momento; Deshacer resta. Nadie tiene que capturar nada.</p>';
   caja.querySelectorAll("[data-rango]").forEach(b => b.onclick = () => { E.kpiRango = b.dataset.rango; pintaKpi(); });
   $("#kpiPdf").onclick = () => { irA("reportes"); abreReporte("kpi", cual); };
-  $("#kpiRecuenta").onclick = async () => { if (!exigeYo()) return; if (!confirm("¿Volver a contar los KPI con la bitácora de esta semana? Lo de semanas anteriores ya no está en la bitácora y no se recupera.")) return; const n = await Almacen.recuentaKpi(); grita("Recontado: " + plural(n, "movimiento", "movimientos")); pintaKpi(); };
+  $("#kpiRecuenta").onclick = async () => { if (!exigeYo()) return; if (!confirm("¿Volver a contar los KPI de los días recientes con lo que dice la bitácora? Los meses pasados no se tocan.")) return; const n = await Almacen.recuentaKpi(); grita("Recontado: " + plural(n, "movimiento", "movimientos")); pintaKpi(); };
 }
 function reporteKpi(cual){
   const rg = rangoKpi(cual || "semana"); const l = kpiEn(rg.de, rg.a); const tot = sumaKpi(l);

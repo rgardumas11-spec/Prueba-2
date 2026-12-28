@@ -522,3 +522,9 @@ table.rep .n{text-align:right;font-family:var(--mono);white-space:nowrap}
 .plegable summary::before{content:"▸";color:var(--tinta3);font-size:12px} .plegable[open] summary::before{content:"▾"}
 .plegable summary .n{margin-left:auto;font:600 12px var(--mono);background:var(--vino-tinte);color:var(--vino);border-radius:999px;padding:2px 8px}
 .plegable .cats{margin:8px 0}
+
+/* 3.8: escoger semana en Bitácora y Reportes */
+.sem-campo{max-width:340px;margin-bottom:12px}
+.rep-cab{flex-wrap:wrap}
+.sel-semana{max-width:100%}
+#recAnteriores{margin-top:14px}

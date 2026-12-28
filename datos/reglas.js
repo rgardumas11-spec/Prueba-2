@@ -263,6 +263,25 @@
     (modelos || []).forEach(x => { if (x && x.id !== modelo.id && x.activo !== false && (x[campo] || []).includes(modelo.id)) r.add(x.id); });
     return Array.from(r);
   }
+  /* De qué modelos puede tomar esta parte un mueble, en orden: los suyos, los de su guacal, los de los
+     modelos con los que comparte y los del guacal de esos modelos (los cajones de un Abanico se guardan
+     casi siempre a nombre de su guacal "Monarca normal"). Lo marcado en la ficha del guacal vale para
+     todos sus modelos. Las puertas nunca pasan por el guacal: ellas hacen el modelo. */
+  function fuentesDe(modelo, parte, modelos){
+    if (!modelo) return [];
+    modelos = modelos || []; const ids = [modelo.id]; const mete = id => { if (id && !ids.includes(id)) ids.push(id); };
+    const gu = guacalDe(modelo); const guacal = gu !== modelo.id ? modelos.find(x => x.id === gu) : null;
+    if (parte !== "puertas") mete(gu);
+    if (parte !== "puertas" && parte !== "cajones") return ids;
+    const comp = compatibles(modelo, parte, modelos);
+    if (guacal && parte === "cajones") compatibles(guacal, parte, modelos).forEach(id => { if (!comp.includes(id)) comp.push(id); });
+    comp.forEach(mete);
+    if (parte === "cajones") comp.forEach(id => { const c = modelos.find(x => x.id === id); if (!c) return;
+      if (esGuacal(c)) modelos.forEach(v => { if (v.activo !== false && guacalDe(v) === c.id) mete(v.id); }); else mete(guacalDe(c)); });
+    return ids;
+  }
+  /* Al revés: qué modelos (que se arman, no guacales) pueden usar las piezas guardadas a nombre de `modelo`. */
+  const quienUsa = (modelo, parte, modelos) => !modelo ? [] : (modelos || []).filter(v => v.id !== modelo.id && v.activo !== false && !esExtra(v) && !esGuacal(v) && fuentesDe(v, parte, modelos).includes(modelo.id));
   const parteDeCategoria = cat => (PIEZAS[cat] || {}).unidad === "puertas" ? "puertas" : (PIEZAS[cat] || {}).unidad === "cajones" ? "cajones" : (PIEZAS[cat] || {}).unidad === "parches" ? "parches" : null;
 
   /* ── Colores. Muebles, puertas, cajones y parches se pintan por separado y solo llevan un
@@ -316,7 +335,7 @@
   const R = { ETAPAS, ETAPAS_VISIBLES, CADENA, PIEZAS, PESTANAS_PIEZA, CADENA_PUERTAS, CADENA_CAJONES, CADENA_PARCHES, PIEZAS_VIEJAS, RESPONSABLES, tipoDe, cadenaDe, primeraEtapa, siguienteEtapa, anteriorEtapa,
     siguientePieza, siguientePiezaDe, anteriorPieza, cadenaPieza, embisagra, pestanaDe, categoriasDePestana, admiteAlta, admiteAltaPieza, sePintaEn, parchesDe, necesitaParaPreparar, componentes, faltanPartes, partesTexto, completo, preparadoCompletoDeVerdad, esExtra, extraAdmite,
     responsables, origenDe, firmaDe, validaTraslado, piezasPorMueble, equivalencia, textoEquivalencia, textoFaltan, listos, ficha,
-    esGuacal, guacalDe, mismoGuacal, conGuacalVivo, compatibles, parteDeCategoria, CAMPO_COMPAT, COLORES_LISOS, mismoColor, esColorLiso, desarmaColor, colorParte, textoColores, coincideCombo };
+    esGuacal, guacalDe, mismoGuacal, conGuacalVivo, compatibles, fuentesDe, quienUsa, parteDeCategoria, CAMPO_COMPAT, COLORES_LISOS, mismoColor, esColorLiso, desarmaColor, colorParte, textoColores, coincideCombo };
   if (typeof module !== "undefined" && module.exports) module.exports = R;
   raiz.Reglas = R;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -20,6 +20,6 @@ window.CONFIG = {
     messagingSenderId: "395213548379",
     appId: "1:395213548379:web:a3dacad90292462154487e"
   },
-  VERSION: "3.7 · 2026-12-09",
+  VERSION: "3.8 · 2026-12-28",
   TALLER: "Muebles San Bernardo"
 };
